@@ -1,0 +1,87 @@
+name: Build co-op add-on
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths-ignore: ['**.md']
+
+permissions:
+  contents: write # publishes the zip as a prerelease
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Submodules
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --force --recursive --depth=1
+      # Client and server compare this string, so it has to name exactly one build.
+      - name: Version
+        run: |
+          V="$(tr -d '[:space:]' < SHARED_WORLD_VERSION)"
+          [[ "$V" =~ ^v[0-9A-Za-z.-]+$ ]]
+          if gh release view "$V" >/dev/null 2>&1; then echo "::error::$V is already published, bump SHARED_WORLD_VERSION"; exit 1; fi
+          git tag -f "$V"
+          test "$(git describe --tags)" = "$V"
+          test "$(git rev-parse --abbrev-ref HEAD)" = master
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/.xmake/packages
+          key: ${{ runner.os }}-xmake-${{ hashFiles('**/xmake.lua') }}
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: 3.1.0
+          actions-cache-folder: '.xmake-cache'
+          actions-cache-key: windows-2022
+      - name: Configure
+        run: xmake config --plat=windows --arch=x64 --mode=release --skyrim_version=latest --yes -vD
+      - name: Build
+        run: xmake -y
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: Code/skyrim_ui/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/lithium
+          cache-dependency-path: Code/skyrim_ui/pnpm-lock.yaml
+          cache: pnpm
+      - name: Build the UI
+        run: |
+          pnpm --prefix Code/skyrim_ui/ install
+          pnpm --prefix Code/skyrim_ui/ deploy:production
+      - name: Package
+        run: |
+          O=out/SkyrimTogetherReborn; mkdir -p "$O"; B=build/windows/x64/release
+          for f in SkyrimTogetherButBetter.exe TPProcessButBetter.exe EarlyLoadButBetter.dll SkyrimTogetherButBetterServer.exe STServerButBetter.dll; do cp "$B/$f" "$O/"; done
+          cp -r Code/skyrim_ui/dist/UI "$O/UIButBetter"
+          test -f "$O/UIButBetter/index.html"
+          grep -aq "$VERSION" "$O/SkyrimTogetherButBetter.exe"
+          grep -aq "$VERSION" "$O/STServerButBetter.dll"
+          (cd out && 7z a -tzip "../shared-world-$VERSION.zip" .)
+          sha256sum "shared-world-$VERSION.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shared-world-${{ env.VERSION }}
+          path: shared-world-${{ env.VERSION }}.zip
+          retention-days: 14
+          if-no-files-found: error
+      - name: Publish
+        run: gh release create "$VERSION" "shared-world-$VERSION.zip" --prerelease --target "$GITHUB_SHA" --title "$VERSION (private co-op test build)" --notes "Test build for two players. Needs Skyrim Together Reborn 1.8.4. Clients and server must run this exact build. Not supported by the original authors."
+        env:
+          GH_TOKEN: ${{ github.token }}

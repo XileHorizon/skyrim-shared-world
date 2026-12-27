@@ -1,3 +1,8 @@
+> **Modified copy.** This is a personal test version of [Skyrim Together But Better](https://github.com/IAREBENCH6969/skyrim-together-but-better)
+> v1.4.6 by IAREBENCH6969, which builds on [Skyrim Together Reborn](https://github.com/tiltedphoques/TiltedEvolution) by the Tilted Phoques team.
+> It is for one two-player co-op game. Changes started 2026-12-27; see the commit history. Same GPL-3.0 license.
+> Please don't report problems with this version to either original project.
+
 # Skyrim Together But Better
 
 An unofficial add-on for [Skyrim Together Reborn](https://github.com/tiltedphoques/TiltedEvolution) (TiltedEvolution)
