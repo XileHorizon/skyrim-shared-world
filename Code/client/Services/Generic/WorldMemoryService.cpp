@@ -13,6 +13,7 @@
 #include <Messages/WorldMemoryRequest.h>
 
 #include <Actor.h>
+#include <Games/ActorExtension.h>
 #include <Forms/TESNPC.h>
 #include <Forms/TESObjectCELL.h>
 #include <Interface/UI.h>
