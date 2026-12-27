@@ -37,6 +37,7 @@ Console::Setting uDifficulty{"Gameplay:uDifficulty", "Difficulty for all players
 Console::Setting bEnableGreetings{"Gameplay:bEnableGreetings", "Enables NPC greetings (disabled by default since they can be spammy with dialogue sync)", false};
 Console::Setting bEnablePvp{"Gameplay:bEnablePvp", "Enables pvp", false};
 Console::Setting bSyncPlayerHomes{"Gameplay:bSyncPlayerHomes", "Sync chests and displays in player homes and other NoResetZones", false};
+Console::Setting bSharedHouses{"Gameplay:bSharedHouses", "Each Hearthfire house has one owner, the first player to buy it, whatever the other players' saves say. Everyone else is a guest there", false};
 Console::Setting bEnableDeathSystem{"Gameplay:bEnableDeathSystem", "Enables the custom multiplayer death system. Only disable it if you use another mod that replaces death", true};
 Console::Setting bEnableRevive{"Gameplay:bEnableRevive", "Lets players revive a downed player by using a healing potion on them (needs the death system)", true};
 Console::Setting fReviveWindow{"Gameplay:fReviveWindow", "Seconds a downed player waits for a revive before respawning as usual (5 to 300)", 30.0f};
@@ -150,6 +151,7 @@ ServerSettings GetSettings()
     settings.GreetingsEnabled = bEnableGreetings;
     settings.PvpEnabled = bEnablePvp;
     settings.SyncPlayerHomes = bSyncPlayerHomes;
+    settings.SharedHouses = bSharedHouses;
     settings.DeathSystemEnabled = bEnableDeathSystem;
     settings.SyncPlayerCalendar = bSyncPlayerCalendar;
     settings.AutoPartyJoin = bAutoPartyJoin;

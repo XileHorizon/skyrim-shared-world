@@ -8,6 +8,7 @@
 #include <Messages/SkyBuildRequest.h>
 #include <Messages/RaceMenuRequest.h>
 #include <Messages/EmoteRequest.h>
+#include <Messages/WorldMemoryRequest.h>
 #include <Messages/HearthfireRequest.h>
 #include <Messages/Message.h>
 #include <MetaMessage.h>
@@ -80,7 +81,7 @@ struct ClientMessageFactory
             PartyChangeLeaderRequest, PartyKickRequest, RequestActorValueChanges, RequestActorMaxValueChanges, EnterExteriorCellRequest, RequestHealthChangeBroadcast, ActivateRequest, LockChangeRequest, AssignObjectsRequest, RequestDeathStateChange, ShiftGridCellRequest,
             RequestOwnershipTransfer, RequestOwnershipClaim, RequestObjectInventoryChanges, SpellCastRequest, ProjectileLaunchRequest, InterruptCastRequest, AddTargetRequest, ScriptAnimationRequest, DrawWeaponRequest, MountRequest, NewPackageRequest, RequestRespawn, SyncExperienceRequest,
             RequestEquipmentChanges, SendChatMessageRequest, TeleportCommandRequest, PlayerRespawnRequest, DialogueRequest, SubtitleRequest, PlayerDialogueRequest, PlayerLevelRequest, TeleportRequest, RequestPlayerHealthUpdate, RequestWeatherChange, RequestCurrentWeather, RequestSetWaypoint,
-            RequestRemoveWaypoint, RemoveSpellRequest, SetTimeCommandRequest, RequestActionEvents, TradeRequest, ReviveRequest, BloodlineRequest, RideRequest, FastTravelRequest, SkyBuildRequest, HearthfireRequest, RaceMenuRequest, EmoteRequest>;
+            RequestRemoveWaypoint, RemoveSpellRequest, SetTimeCommandRequest, RequestActionEvents, TradeRequest, ReviveRequest, BloodlineRequest, RideRequest, FastTravelRequest, SkyBuildRequest, HearthfireRequest, RaceMenuRequest, EmoteRequest, WorldMemoryRequest>;
 
         return s_visitor(std::forward<T>(func));
     }

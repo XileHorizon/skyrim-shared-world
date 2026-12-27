@@ -12,6 +12,7 @@
 #include <Messages/HearthfireRequest.h>
 #include <Messages/NotifyHearthfire.h>
 
+#include <Forms/TESNPC.h>
 #include <Forms/TESObjectCELL.h>
 #include <Games/TES.h>
 #include <PlayerCharacter.h>
@@ -100,7 +101,8 @@ void HearthfireService::OnUpdate(const UpdateEvent&) noexcept
     for (uint8_t index = 0; index < kHouseCount; ++index)
     {
         House& house = m_houses[index];
-        const bool cOwned = IsOwned(index);
+        const bool cGuest = IsGuest(index);
+        const bool cOwned = !cGuest && IsOwned(index);
 
         if (cOwned)
         {
@@ -136,7 +138,7 @@ void HearthfireService::OnUpdate(const UpdateEvent&) noexcept
                 if (m_transport.Send(request))
                 {
                     // What the server showed us until now may be our own house: wait for whose it is now.
-                    if (house.Owned)
+                    if (house.Owned && !cGuest)
                     {
                         house.HasShown = false;
                         house.Shown.clear();
@@ -189,7 +191,7 @@ void HearthfireService::OnNotify(const NotifyHearthfire& acMessage) noexcept
         house.Shown.clear();
         house.Shown.insert(cPayload.Built.begin(), cPayload.Built.end());
         spdlog::info("[HearthfireService]: {}'s {} has {} piece(s) built", cPayload.Owner, cpName, cPayload.Built.size());
-        if (cNewOwner && !IsOwned(cPayload.House))
+        if (cNewOwner && (IsGuest(cPayload.House) || !IsOwned(cPayload.House)))
             Utils::ShowHudMessage(fmt::format("{} built {}: you can visit it.", cPayload.Owner, cpName).c_str());
         m_nextScan = {};
     }
@@ -226,6 +228,18 @@ bool HearthfireService::IsOwned(uint8_t aHouse) noexcept
     PlayerCharacter* pPlayer = PlayerCharacter::Get();
     TESForm* pDeed = TESForm::GetById(m_pMod->GetFormId(cInfo.Deed));
     return pPlayer && pDeed && pPlayer->GetItemCountInInventory(pDeed) > 0;
+}
+
+bool HearthfireService::IsGuest(uint8_t aHouse) const noexcept
+{
+    const House& cHouse = m_houses[aHouse];
+    if (!m_world.GetServerSettings().SharedHouses || !cHouse.HasShown)
+        return false;
+    PlayerCharacter* pPlayer = PlayerCharacter::Get();
+    const TESNPC* pNpc = pPlayer ? Cast<TESNPC>(pPlayer->baseForm) : nullptr;
+    // The name we joined with (see TransportService::OnConnected).
+    const char* cpName = pNpc ? pNpc->fullName.value.AsAscii() : nullptr;
+    return cpName && cHouse.ShownOwner != cpName;
 }
 
 Vector<uint32_t> HearthfireService::ReadBuilt(uint8_t aHouse) const noexcept
@@ -316,7 +330,8 @@ bool HearthfireService::BlockActivation(TESObjectREFR* apRef) noexcept
     {
         const House& cHouse = m_houses[index];
         const HouseInfo& cInfo = kHouses[index];
-        if (cHouse.Owned || cHouse.Changed.empty())
+        // A guest's save can match the owner's house already, with nothing to change.
+        if (cHouse.Owned || (cHouse.Changed.empty() && !IsGuest(index)))
             continue;
 
         bool inHouse = cCellId && (cCellId == m_pMod->GetFormId(cInfo.Interiors[0]) || cCellId == m_pMod->GetFormId(cInfo.Interiors[1]));

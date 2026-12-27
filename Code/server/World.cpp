@@ -22,6 +22,7 @@
 #include <Services/FastTravelService.h>
 #include <Services/SkyBuildService.h>
 #include <Services/HearthfireService.h>
+#include <Services/WorldMemoryService.h>
 #include <Services/RaceMenuService.h>
 #include <Services/EmoteService.h>
 
@@ -55,6 +56,7 @@ World::World()
     ctx().emplace<HearthfireService>(*this, m_dispatcher);
     ctx().emplace<RaceMenuService>(*this, m_dispatcher);
     ctx().emplace<EmoteService>(*this, m_dispatcher);
+    ctx().emplace<WorldMemoryService>(*this, m_dispatcher);
 
     ESLoader::ESLoader loader;
     // emplace loaded mods into modscomponent.

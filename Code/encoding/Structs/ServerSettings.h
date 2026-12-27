@@ -20,4 +20,6 @@ struct ServerSettings
     bool ConsoleCommandsAllowed{true};
     // Seconds a downed player can be revived by another player with a healing potion; 0 turns reviving off.
     float ReviveWindow{};
+    // Hearthfire houses belong to whoever the server says, even if a guest's save claims otherwise.
+    bool SharedHouses{};
 };

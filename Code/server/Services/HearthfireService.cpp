@@ -7,6 +7,7 @@
 
 #include <Messages/HearthfireRequest.h>
 
+#include <Setting.h>
 #include <TiltedCore/Serialization.hpp>
 
 #include <algorithm>
@@ -17,6 +18,8 @@ using TiltedPhoques::Serialization;
 
 namespace
 {
+Console::Setting bSharedHouses{"Gameplay:bSharedHouses", "Each Hearthfire house has one owner, the first player to buy it, whatever the other players' saves say. Everyone else is a guest there", false};
+
 constexpr char kStateFile[] = "hearthfire_houses.bin";
 constexpr uint32_t kStateMagic = 0x31464848; // "HHF1"
 constexpr size_t kMaxOwners = 64;
@@ -77,6 +80,15 @@ void HearthfireService::OnRequest(const PacketEvent<HearthfireRequest>& acPacket
 
     if (cPayload.Kind == HearthfireKind::State)
     {
+        // A guest whose save picked up the owner's house while it was showing also thinks it's theirs. It isn't: remind
+        // them whose it is, and their game shows that one again.
+        if (bSharedHouses && !owners.empty() && !cWasShown)
+        {
+            spdlog::info("[HearthfireService]: {}'s save says they own {}, but it's {}'s", cName, HouseName(cPayload.House), owners.front().Name);
+            pPlayer->Send(ShownHouse(cPayload.House));
+            return;
+        }
+
         if (itor == owners.end())
         {
             if (owners.size() >= kMaxOwners)

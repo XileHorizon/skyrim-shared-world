@@ -3,11 +3,13 @@ target("TPTests")
     set_kind("binary")
     set_group("Tests")
     add_includedirs(
-        ".", "../encoding")
+        ".", "../encoding", "../server/Services")
     add_headerfiles("**.h")
     add_files("*.cpp")
     -- Has no game dependencies, so the client's remote playback timing can be tested here
     add_files("../client/Systems/PlaybackClock.cpp")
+    -- Nor does what the shared world remembers
+    add_files("../server/Services/WorldMemoryState.cpp")
     add_deps("SkyrimEncoding")
     add_packages(
         "tiltedcore",

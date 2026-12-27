@@ -73,6 +73,7 @@ World::World()
     ctx().emplace<HearthfireService>(*this, m_dispatcher, m_transport);
     ctx().emplace<RaceMenuService>(*this, m_dispatcher, m_transport);
     ctx().emplace<EmoteService>(*this, m_dispatcher, m_transport);
+    ctx().emplace<WorldMemoryService>(*this, m_dispatcher, m_transport);
 
     BehaviorVar::Get()->Init();
 }

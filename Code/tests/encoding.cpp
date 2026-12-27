@@ -22,6 +22,9 @@
 #include <Messages/NotifyRide.h>
 #include <Messages/EmoteRequest.h>
 #include <Messages/NotifyEmote.h>
+#include <Messages/WorldMemoryRequest.h>
+#include <Messages/NotifyWorldMemory.h>
+#include <Structs/ServerSettings.h>
 #include <Messages/FastTravelRequest.h>
 #include <Messages/NotifyFastTravel.h>
 #include <Messages/NotifyTrade.h>
@@ -1185,5 +1188,52 @@ TEST_CASE("Emote messages", "[encoding.packets]")
         recvMessage.DeserializeRaw(reader);
         REQUIRE(sendMessage == recvMessage);
         REQUIRE(!recvMessage.Looping);
+    }
+}
+
+TEST_CASE("World memory messages", "[encoding.packets]")
+{
+    {
+        Buffer buff(200);
+        WorldMemoryRequest sendMessage, recvMessage;
+        sendMessage.Kind = WorldMemoryRequest::Type::Death;
+        sendMessage.Clock = 23.4567f;
+        sendMessage.Id = GameId(4, 0x3F5F);
+        sendMessage.Name = "Nazeem";
+        Buffer::Writer writer(&buff);
+        sendMessage.Serialize(writer);
+        Buffer::Reader reader(&buff);
+        uint64_t trash;
+        reader.ReadBits(trash, 8);
+        recvMessage.DeserializeRaw(reader);
+        REQUIRE(sendMessage == recvMessage);
+    }
+    {
+        Buffer buff(20000);
+        NotifyWorldMemory sendMessage, recvMessage;
+        for (uint32_t i = 0; i < 900; ++i)
+            sendMessage.Dead.push_back(GameId(i % 5, 0x1A000 + i));
+        sendMessage.Undone.push_back(GameId(0, 0x1A66B));
+        sendMessage.Note = "Deaths undone: 1";
+        Buffer::Writer writer(&buff);
+        sendMessage.Serialize(writer);
+        Buffer::Reader reader(&buff);
+        uint64_t trash;
+        reader.ReadBits(trash, 8);
+        recvMessage.DeserializeRaw(reader);
+        REQUIRE(sendMessage == recvMessage);
+        REQUIRE(recvMessage.Dead.size() == 900);
+    }
+    {
+        Buffer buff(200);
+        ServerSettings sendSettings, recvSettings;
+        sendSettings.SharedHouses = true;
+        sendSettings.ReviveWindow = 30.f;
+        Buffer::Writer writer(&buff);
+        sendSettings.Serialize(writer);
+        Buffer::Reader reader(&buff);
+        recvSettings.Deserialize(reader);
+        REQUIRE(sendSettings == recvSettings);
+        REQUIRE(recvSettings.SharedHouses);
     }
 }

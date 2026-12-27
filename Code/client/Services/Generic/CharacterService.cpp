@@ -1430,6 +1430,9 @@ void CharacterService::RequestServerAssignment(const entt::entity aEntity) const
     if (!pNpc)
         return;
 
+    // Before the server hears about them, so nobody else's game brings a remembered corpse back.
+    m_world.GetWorldMemoryService().Apply(pActor);
+
     AssignCharacterRequest message{};
 
     message.Cookie = sCookieSeed;

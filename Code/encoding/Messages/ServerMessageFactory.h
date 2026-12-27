@@ -25,6 +25,7 @@
 #include <Messages/NotifyHearthfire.h>
 #include <Messages/NotifyRaceMenu.h>
 #include <Messages/NotifyEmote.h>
+#include <Messages/NotifyWorldMemory.h>
 #include <Messages/NotifyPartyJoined.h>
 #include <Messages/NotifyPartyLeft.h>
 #include <Messages/NotifyActorValueChanges.h>
@@ -84,7 +85,7 @@ struct ServerMessageFactory
             NotifyActorValueChanges, NotifyPartyJoined, NotifyPartyLeft, NotifyActorMaxValueChanges, NotifyHealthChangeBroadcast, NotifyActivate, NotifyLockChange, AssignObjectsResponse, NotifyDeathStateChange, NotifyOwnershipTransfer, NotifyObjectInventoryChanges, NotifySpellCast,
             NotifyProjectileLaunch, NotifyInterruptCast, NotifyAddTarget, NotifyScriptAnimation, NotifyDrawWeapon, NotifyMount, NotifyNewPackage, NotifyRespawn, NotifySyncExperience, NotifyEquipmentChanges, NotifyChatMessageBroadcast, TeleportCommandResponse, NotifyPlayerRespawn, NotifyDialogue,
             NotifySubtitle, NotifyPlayerDialogue, NotifyActorTeleport, NotifyPlayerLeft, NotifyPlayerJoined, NotifyDialogue, NotifySubtitle, NotifyPlayerDialogue, NotifyPlayerLevel, NotifyPlayerCellChanged, NotifyTeleport, NotifyPlayerHealthUpdate, NotifySettingsChange,
-            NotifyWeatherChange, NotifySetWaypoint, NotifyRemoveWaypoint, NotifySetTimeResult, NotifyRemoveSpell, NotifyActionEvents, NotifyTrade, NotifyRevive, NotifyPlayerPositions, NotifyBloodline, NotifyRide, NotifyFastTravel, NotifySkyBuild, NotifyHearthfire, NotifyRaceMenu, NotifyEmote>;
+            NotifyWeatherChange, NotifySetWaypoint, NotifyRemoveWaypoint, NotifySetTimeResult, NotifyRemoveSpell, NotifyActionEvents, NotifyTrade, NotifyRevive, NotifyPlayerPositions, NotifyBloodline, NotifyRide, NotifyFastTravel, NotifySkyBuild, NotifyHearthfire, NotifyRaceMenu, NotifyEmote, NotifyWorldMemory>;
 
         return s_visitor(std::forward<T>(func));
     }

@@ -57,6 +57,8 @@ private:
 
     [[nodiscard]] bool Resolve() noexcept;
     [[nodiscard]] bool IsOwned(uint8_t aHouse) noexcept;
+    // Shared houses: the server says it's someone else's, which counts more than what this save says.
+    [[nodiscard]] bool IsGuest(uint8_t aHouse) const noexcept;
     [[nodiscard]] Vector<uint32_t> ReadBuilt(uint8_t aHouse) const noexcept;
     void Show(uint8_t aHouse) noexcept;
     // Puts back what we changed; with aKeepSite the site marker stays on (the player just bought the land).

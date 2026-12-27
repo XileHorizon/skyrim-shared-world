@@ -52,6 +52,8 @@ jobs:
         run: xmake config --plat=windows --arch=x64 --mode=release --skyrim_version=latest --yes -vD
       - name: Build
         run: xmake -y
+      - name: Tests
+        run: build/windows/x64/release/TPTests.exe
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: Code/skyrim_ui/package.json

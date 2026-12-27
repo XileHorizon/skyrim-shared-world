@@ -1,0 +1,166 @@
+#include <catch2/catch.hpp>
+
+#include <limits>
+#include <string>
+
+#include <WorldMemoryState.h>
+
+using State = WorldMemoryState;
+using Result = State::ClockResult;
+
+namespace
+{
+const State::Key kBraith{"skyrim.esm", 0x1A6CB};
+const State::Key kNazeem{"skyrim.esm", 0x1A66B};
+const State::Key kLucia{"hearthfires.esm", 0x3F5F};
+
+State Started(double aClock)
+{
+    State state;
+    REQUIRE(state.OwnerClock(aClock, true) == Result::kNormal);
+    return state;
+}
+} // namespace
+
+TEST_CASE("World memory: deaths need an owner and are kept", "[worldmemory]")
+{
+    State state;
+    REQUIRE_FALSE(state.RecordDeath(kNazeem, "Nazeem")); // owner never seen
+    state = Started(10.0);
+    REQUIRE(state.RecordDeath(kNazeem, "Nazeem"));
+    REQUIRE_FALSE(state.RecordDeath(kNazeem, "Nazeem"));
+    state.OwnerLeft();
+    REQUIRE(state.OwnerClock(10.5, true) == Result::kNormal);
+    REQUIRE(state.IsDead(kNazeem));
+    REQUIRE(state.Undone().empty());
+}
+
+TEST_CASE("World memory: the owner's older save undoes later deaths only", "[worldmemory]")
+{
+    State state = Started(10.0);
+    state.RecordDeath(kNazeem, "Nazeem");
+    state.OwnerClock(11.0, false);
+    state.RecordDeath(kBraith, "Braith");
+    state.OwnerLeft();
+
+    REQUIRE(state.OwnerClock(10.5, true) == Result::kUnconfirmed);
+    REQUIRE(state.IsDead(kBraith)); // nothing undone on one reading
+    REQUIRE(state.OwnerClock(10.501, false) == Result::kRolledBack);
+    REQUIRE(state.IsDead(kNazeem));
+    REQUIRE_FALSE(state.IsDead(kBraith));
+    REQUIRE(state.Undone() == std::vector<State::Key>{kBraith});
+
+    // Killed again afterwards: dead again, and an even older save undoes that too.
+    REQUIRE(state.RecordDeath(kBraith, "Braith"));
+    REQUIRE(state.Undone().empty());
+    REQUIRE(state.OwnerClock(10.0, false) == Result::kUnconfirmed);
+    REQUIRE(state.OwnerClock(10.0, false) == Result::kRolledBack);
+    REQUIRE_FALSE(state.IsDead(kBraith));
+    REQUIRE(state.IsDead(kNazeem));
+}
+
+TEST_CASE("World memory: a passing odd clock undoes nothing", "[worldmemory]")
+{
+    State state = Started(10.0);
+    state.OwnerClock(12.0, false);
+    state.RecordDeath(kBraith, "Braith");
+    REQUIRE(state.OwnerClock(10.2, false) == Result::kUnconfirmed);
+    REQUIRE(state.OwnerClock(12.001, false) == Result::kNormal);
+    REQUIRE(state.OwnerClock(11.0, false) == Result::kUnconfirmed); // starts over
+    REQUIRE(state.OwnerClock(12.002, false) == Result::kNormal);
+    REQUIRE(state.OwnerClock(-1.0, false) == Result::kNormal);
+    REQUIRE(state.OwnerClock(std::numeric_limits<double>::quiet_NaN(), false) == Result::kNormal);
+    REQUIRE(state.IsDead(kBraith));
+}
+
+TEST_CASE("World memory: playing without the owner survives their unsaved last minutes", "[worldmemory]")
+{
+    State state = Started(10.0);
+    state.OwnerLeft();
+    state.OwnerClock(11.0, true);
+    state.OwnerClock(12.0, false);
+    state.RecordDeath(kNazeem, "Nazeem"); // with the owner, after their last save
+    state.OwnerLeft();
+    state.RecordDeath(kBraith, "Braith"); // without them
+
+    state.OwnerClock(11.9, true);
+    REQUIRE(state.OwnerClock(11.9, false) == Result::kRolledBack);
+    REQUIRE_FALSE(state.IsDead(kNazeem));
+    REQUIRE(state.IsDead(kBraith));
+
+    // A save from before that session does undo it.
+    state.OwnerClock(10.5, false);
+    REQUIRE(state.OwnerClock(10.5, false) == Result::kRolledBack);
+    REQUIRE_FALSE(state.IsDead(kBraith));
+}
+
+TEST_CASE("World memory: another playthrough pauses it", "[worldmemory]")
+{
+    State state = Started(10.0);
+    state.RecordDeath(kNazeem, "Nazeem");
+    state.OwnerLeft();
+    REQUIRE(state.OwnerClock(1.0, true) == Result::kRefused);
+    REQUIRE(state.IsPaused());
+    REQUIRE_FALSE(state.RecordDeath(kBraith, "Braith"));
+    REQUIRE(state.IsDead(kNazeem));
+    REQUIRE(state.OwnerClock(10.4, false) == Result::kNormal);
+    REQUIRE_FALSE(state.IsPaused());
+    REQUIRE(state.RecordDeath(kBraith, "Braith"));
+}
+
+TEST_CASE("World memory: restoring a backup", "[worldmemory]")
+{
+    State state = Started(10.0);
+    state.RecordDeath(kNazeem, "Nazeem");
+    const State cEarlier = state;
+    state.OwnerClock(11.0, false);
+    state.RecordDeath(kBraith, "Braith");
+    const State cLater = state;
+
+    state.RestoreFrom(cEarlier);
+    REQUIRE(state.IsDead(kNazeem));
+    REQUIRE(state.Undone() == std::vector<State::Key>{kBraith});
+    REQUIRE(state.Clock() == Approx(11.0));
+
+    // Undoing a rollback: what died after the save is dead again and stays so at the owner's present clock.
+    State back = cLater;
+    back.OwnerClock(10.5, false);
+    REQUIRE(back.OwnerClock(10.5, false) == Result::kRolledBack);
+    back.RestoreFrom(cLater);
+    REQUIRE(back.IsDead(kBraith));
+    REQUIRE(back.OwnerClock(10.5, false) == Result::kNormal);
+    REQUIRE(back.IsDead(kBraith));
+}
+
+TEST_CASE("World memory: file round trip and damaged files", "[worldmemory]")
+{
+    State state = Started(10.0 / 3.0);
+    state.RecordDeath(kNazeem, "Nazeem");
+    state.RecordDeath(kLucia, "Lucia | the\nbrave");
+    state.OwnerClock(5.0, false);
+    state.RecordDeath(kBraith, "");
+    state.OwnerClock(4.0, false);
+    state.OwnerClock(4.0, false);
+    const std::string cText = state.ToText();
+
+    State loaded;
+    REQUIRE(loaded.FromText(cText));
+    REQUIRE(loaded.ToText() == cText);
+    REQUIRE(loaded.IsDead(kLucia));
+    REQUIRE(loaded.Undone() == std::vector<State::Key>{kBraith});
+    REQUIRE(loaded.OwnerClock(4.0, true) == Result::kNormal);
+
+    for (size_t length = 0; length + 1 < cText.size(); ++length)
+    {
+        State broken = Started(7.0);
+        broken.RecordDeath(kNazeem, "Nazeem");
+        REQUIRE_FALSE(broken.FromText(cText.substr(0, length)));
+        REQUIRE(broken.IsDead(kNazeem));
+        REQUIRE(broken.Clock() == Approx(7.0));
+    }
+    std::string windows;
+    for (char c : cText)
+        windows += c == '\n' ? "\r\n" : std::string(1, c);
+    REQUIRE(State{}.FromText(windows));
+    REQUIRE_FALSE(State{}.FromText(""));
+}
