@@ -32,14 +32,15 @@ jobs:
         run: |
           V="$(tr -d '[:space:]' < SHARED_WORLD_VERSION)"
           [[ "$V" =~ ^v[0-9A-Za-z.-]+$ ]]
-          if gh release view "$V" >/dev/null 2>&1; then echo "::error::$V is already published, bump SHARED_WORLD_VERSION"; exit 1; fi
+          if gh release view "$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "::error::$V is already published, bump SHARED_WORLD_VERSION"; exit 1; fi
           git tag -f "$V"
           test "$(git describe --tags)" = "$V"
           test "$(git rev-parse --abbrev-ref HEAD)" = master
           echo "VERSION=$V" >> "$GITHUB_ENV"
         env:
           GH_TOKEN: ${{ github.token }}
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: packages
         with:
           path: ~/AppData/Local/.xmake/packages
           key: ${{ runner.os }}-xmake-${{ hashFiles('**/xmake.lua') }}
@@ -50,6 +51,12 @@ jobs:
           actions-cache-key: windows-2022
       - name: Configure
         run: xmake config --plat=windows --arch=x64 --mode=release --skyrim_version=latest --yes -vD
+      # Saved right away: a later failure would otherwise throw away 15 minutes of dependencies.
+      - uses: actions/cache/save@v6
+        if: steps.packages.outputs.cache-hit != 'true'
+        with:
+          path: ~/AppData/Local/.xmake/packages
+          key: ${{ steps.packages.outputs.cache-primary-key }}
       - name: Build
         run: xmake -y
       - name: Tests
@@ -83,6 +90,6 @@ jobs:
           retention-days: 14
           if-no-files-found: error
       - name: Publish
-        run: gh release create "$VERSION" "shared-world-$VERSION.zip" --prerelease --target "$GITHUB_SHA" --title "$VERSION (private co-op test build)" --notes "Test build for two players. Needs Skyrim Together Reborn 1.8.4. Clients and server must run this exact build. Not supported by the original authors."
+        run: gh release create "$VERSION" "shared-world-$VERSION.zip" --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" --title "$VERSION (private co-op test build)" --notes "Test build for two players. Needs Skyrim Together Reborn 1.8.4. Clients and server must run this exact build. Not supported by the original authors."
         env:
           GH_TOKEN: ${{ github.token }}
