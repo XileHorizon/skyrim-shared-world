@@ -6,7 +6,7 @@ on:
     branches: [master]
 
 permissions:
-  contents: write # publishes the zip as a prerelease
+  contents: read
 
 concurrency:
   group: build
@@ -14,6 +14,10 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/master'
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      checksum: ${{ steps.package.outputs.checksum }}
     runs-on: windows-2022
     timeout-minutes: 90
     defaults:
@@ -23,32 +27,61 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
+      - name: Version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="$(tr -d '[:space:]' < SHARED_WORLD_VERSION)"
+          [[ "$V" =~ ^v[0-9A-Za-z.-]+$ ]]
+          git check-ref-format "refs/tags/$V"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse --abbrev-ref HEAD)" = master
+          if git show-ref --verify --quiet "refs/tags/$V"; then
+            test "$(git rev-parse "refs/tags/$V^{commit}")" = "$GITHUB_SHA" || {
+              echo "::error::$V already names another commit; bump SHARED_WORLD_VERSION"
+              exit 1
+            }
+          else
+            git tag "$V" "$GITHUB_SHA"
+          fi
+          test "$(git describe --tags)" = "$V"
+          if gh release view "$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$V already published; bump SHARED_WORLD_VERSION"
+            exit 1
+          fi
+          # xmake expands GIT_COMMIT with git rev-parse --short HEAD.
+          git config --local core.abbrev 12
+          echo "HANDSHAKE=$V-$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
       - name: Submodules
         run: |
           git submodule sync --recursive
           git submodule update --init --force --recursive --depth=1
-      # Client and server compare this string, so it has to name exactly one build.
-      - name: Version
-        run: |
-          V="$(tr -d '[:space:]' < SHARED_WORLD_VERSION)"
-          [[ "$V" =~ ^v[0-9A-Za-z.-]+$ ]]
-          if gh release view "$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "::error::$V is already published, bump SHARED_WORLD_VERSION"; exit 1; fi
-          git tag -f "$V"
-          test "$(git describe --tags)" = "$V"
-          test "$(git rev-parse --abbrev-ref HEAD)" = master
-          echo "VERSION=$V" >> "$GITHUB_ENV"
-        env:
-          GH_TOKEN: ${{ github.token }}
       - uses: actions/cache/restore@v6
         id: packages
         with:
           path: ~/AppData/Local/.xmake/packages
           key: ${{ runner.os }}-xmake-${{ hashFiles('**/xmake.lua') }}
-      - uses: xmake-io/github-action-setup-xmake@v1
-        with:
-          xmake-version: 3.1.0
-          actions-cache-folder: '.xmake-cache'
-          actions-cache-key: windows-2022
+      # Only GitHub-owned actions. Install tools directly at their pinned versions.
+      - name: Install xmake
+        shell: pwsh
+        run: |
+          $version = 'v3.1.0'
+          $name = "xmake-$version.win64.exe"
+          $release = Invoke-RestMethod "https://api.github.com/repos/xmake-io/xmake/releases/tags/$version"
+          $asset = $release.assets | Where-Object name -eq $name
+          $installer = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest "https://github.com/xmake-io/xmake/releases/download/$version/$name" -OutFile $installer
+          if ("sha256:$((Get-FileHash $installer -Algorithm SHA256).Hash)" -ne $asset.digest) {
+            throw "Missing or mismatched release digest for $name"
+          }
+          $dest = Join-Path $env:RUNNER_TEMP 'xmake'
+          $proc = Start-Process $installer -ArgumentList '/S', '/NOADMIN', "/D=$dest" -Wait -PassThru
+          if ($proc.ExitCode -ne 0 -or !(Test-Path "$dest/xmake.exe")) { throw 'xmake install failed' }
+          $dest >> $env:GITHUB_PATH
       - name: Configure
         run: xmake config --plat=windows --arch=x64 --mode=release --skyrim_version=latest --yes -vD
       # Saved right away: a later failure would otherwise throw away 15 minutes of dependencies.
@@ -61,35 +94,74 @@ jobs:
         run: xmake -y
       - name: Tests
         run: build/windows/x64/release/TPTests.exe
-      - uses: pnpm/action-setup@v6
-        with:
-          package_json_file: Code/skyrim_ui/package.json
       - uses: actions/setup-node@v7
         with:
           node-version: lts/lithium
-          cache-dependency-path: Code/skyrim_ui/pnpm-lock.yaml
-          cache: pnpm
+          package-manager-cache: false
+      - name: Install pnpm
+        id: pnpm
+        run: |
+          manager="$(node -p "require('./Code/skyrim_ui/package.json').packageManager")"
+          [[ "$manager" =~ ^pnpm@[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          npm install --global "$manager"
+          echo "store=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: ${{ runner.os }}-pnpm-${{ hashFiles('Code/skyrim_ui/pnpm-lock.yaml', 'Code/skyrim_ui/package.json') }}
       - name: Build the UI
         run: |
           pnpm --prefix Code/skyrim_ui/ install
           pnpm --prefix Code/skyrim_ui/ deploy:production
       - name: Package
+        id: package
         run: |
           O=out/SkyrimTogetherReborn; mkdir -p "$O"; B=build/windows/x64/release
           for f in SkyrimTogetherButBetter.exe TPProcessButBetter.exe EarlyLoadButBetter.dll SkyrimTogetherButBetterServer.exe STServerButBetter.dll; do cp "$B/$f" "$O/"; done
           cp -r Code/skyrim_ui/dist/UI "$O/UIButBetter"
           test -f "$O/UIButBetter/index.html"
-          grep -aq "$VERSION" "$O/SkyrimTogetherButBetter.exe"
-          grep -aq "$VERSION" "$O/STServerButBetter.dll"
+          grep -aFq "$HANDSHAKE" "$O/SkyrimTogetherButBetter.exe"
+          grep -aFq "$HANDSHAKE" "$O/STServerButBetter.dll"
           (cd out && 7z a -tzip "../shared-world-$VERSION.zip" .)
-          sha256sum "shared-world-$VERSION.zip"
+          echo "checksum=$(sha256sum "shared-world-$VERSION.zip" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: shared-world-${{ env.VERSION }}
           path: shared-world-${{ env.VERSION }}.zip
           retention-days: 14
           if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: shared-world-${{ needs.build.outputs.version }}
+      # No checkout or execution of build artifacts in the write-enabled job.
       - name: Publish
-        run: gh release create "$VERSION" "shared-world-$VERSION.zip" --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" --title "$VERSION (private co-op test build)" --notes "Test build for two players. Needs Skyrim Together Reborn 1.8.4. Clients and server must run this exact build. Not supported by the original authors."
+        shell: bash
         env:
+          VERSION: ${{ needs.build.outputs.version }}
+          CHECKSUM: ${{ needs.build.outputs.checksum }}
           GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^v[0-9A-Za-z.-]+$ && "$CHECKSUM" =~ ^[0-9a-f]{64}$ ]]
+          echo "$CHECKSUM  shared-world-$VERSION.zip" | sha256sum --check -
+          repo="repos/$GITHUB_REPOSITORY"
+          ref="refs/tags/$VERSION"
+          # Create only if absent (never force); recheck even for annotated tags.
+          refs="$(gh api "$repo/git/matching-refs/tags/$VERSION" --jq '.[].ref')"
+          if ! grep -Fxq "$ref" <<< "$refs"; then
+            gh api --method POST "$repo/git/refs" -f ref="$ref" -f sha="$GITHUB_SHA" --silent
+          fi
+          test "$(gh api "$repo/commits/$ref" --jq .sha)" = "$GITHUB_SHA" || {
+            echo "::error::$VERSION does not resolve to the built commit"
+            exit 1
+          }
+          gh release create "$VERSION" "shared-world-$VERSION.zip" --repo "$GITHUB_REPOSITORY" --prerelease --verify-tag \
+            --title "$VERSION (private co-op test build)" \
+            --notes "Test build for two players. Needs Skyrim Together Reborn 1.8.4. Clients and server must run this exact build. Not supported by the original authors."
