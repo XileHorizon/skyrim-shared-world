@@ -1228,6 +1228,8 @@ TEST_CASE("World memory messages", "[encoding.packets]")
         Buffer buff(200);
         ServerSettings sendSettings, recvSettings;
         sendSettings.SharedHouses = true;
+        sendSettings.SharedQuests = true;
+        sendSettings.SyncMiscQuests = true;
         sendSettings.ReviveWindow = 30.f;
         Buffer::Writer writer(&buff);
         sendSettings.Serialize(writer);
@@ -1236,4 +1238,62 @@ TEST_CASE("World memory messages", "[encoding.packets]")
         REQUIRE(sendSettings == recvSettings);
         REQUIRE(recvSettings.SharedHouses);
     }
+}
+
+TEST_CASE("Quest snapshots round-trip through both factories", "[quest][encoding.packets]")
+{
+    QuestSyncRequest request;
+    request.Data.Kind = QuestSnapshot::Type::Snapshot;
+    request.Data.Epoch = 42;
+    for (uint32_t i = 1; i <= 900; ++i)
+        request.Data.Quests.push_back({GameId(i % 5, i), 200, i % 2 == 0, i % 3 == 0, false, {10, 60, 30, 200}});
+
+    Buffer buffer(65536);
+    Buffer::Writer writer(&buffer);
+    request.Serialize(writer);
+    Buffer::Reader reader(&buffer);
+    auto received = ClientMessageFactory{}.Extract(reader);
+    REQUIRE(received);
+    REQUIRE(received->GetOpcode() == request.Opcode);
+    REQUIRE(static_cast<QuestSyncRequest&>(*received).Data == request.Data);
+
+    NotifyQuestSync notify;
+    notify.Data = request.Data;
+    writer.Reset();
+    notify.Serialize(writer);
+    reader.Reset();
+    auto reply = ServerMessageFactory{}.Extract(reader);
+    REQUIRE(reply);
+    REQUIRE(reply->GetOpcode() == notify.Opcode);
+    REQUIRE(static_cast<NotifyQuestSync&>(*reply).Data == request.Data);
+}
+
+TEST_CASE("Never consume a partial or oversized quest snapshot", "[quest][encoding.packets]")
+{
+    QuestSnapshot data;
+    data.Kind = QuestSnapshot::Type::Snapshot;
+    data.Epoch = 10;
+    data.Quests.push_back({GameId(0, 1), 20, true, false, false, {10, 20}});
+    Buffer buffer(100);
+    Buffer::Writer writer(&buffer);
+    data.Serialize(writer);
+    Buffer truncated(buffer.GetData(), writer.Size() - 1);
+    Buffer::Reader reader(&truncated);
+    QuestSnapshot result = data;
+    result.Deserialize(reader);
+    REQUIRE_FALSE(result.Valid());
+    REQUIRE(result.Quests.empty());
+
+    writer.Reset();
+    writer.WriteBits(3, 8);
+    writer.WriteBits(10, 32);
+    writer.WriteBits(0, 32);
+    writer.WriteBits(QuestSnapshot::kMaxQuests + 1, 16);
+    Buffer::Reader oversized(&buffer);
+    result.Deserialize(oversized);
+    REQUIRE_FALSE(result.Valid());
+    data.Quests.front().Done.push_back(20);
+    REQUIRE_FALSE(data.Valid());
+    data.Quests.front().Done.resize(QuestSnapshot::kMaxStages + 1);
+    REQUIRE_FALSE(data.Valid());
 }
