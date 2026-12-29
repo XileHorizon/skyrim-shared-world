@@ -87,3 +87,15 @@ TEST_CASE("Only the current grant may apply remembered deaths", "[worldmemory]")
     REQUIRE_FALSE(s.RepairAllowed(42, 0, 2, 2, true));
     REQUIRE(s.Report(42, true, true));
 }
+
+TEST_CASE("Only permanent unique unprotected base records qualify for repair", "[worldmemory]")
+{
+    constexpr uint32_t unique = 0x20;
+    REQUIRE(MemorySession::EligibleBase(unique, false, false, false));
+    REQUIRE_FALSE(MemorySession::EligibleBase(0, false, false, false));
+    REQUIRE_FALSE(MemorySession::EligibleBase(unique | 8, false, false, false));
+    REQUIRE_FALSE(MemorySession::EligibleBase(unique | 0x800, false, false, false));
+    REQUIRE_FALSE(MemorySession::EligibleBase(unique, true, false, false));
+    REQUIRE_FALSE(MemorySession::EligibleBase(unique, false, true, false));
+    REQUIRE_FALSE(MemorySession::EligibleBase(unique, false, false, true));
+}

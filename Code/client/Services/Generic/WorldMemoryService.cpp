@@ -29,10 +29,6 @@
 
 namespace
 {
-// ACBS flags of an NPC record.
-constexpr uint32_t kFlagRespawns = 1 << 3;
-constexpr uint32_t kFlagUnique = 1 << 5;
-
 constexpr auto kSettleTime = std::chrono::seconds(2);
 constexpr auto kScanInterval = std::chrono::milliseconds(500);
 constexpr auto kClockInterval = std::chrono::seconds(3);
@@ -105,16 +101,17 @@ bool Trackable(Actor* apActor, TESNPC* apNpc) noexcept
 
 bool SafeToKill(Actor* apActor, TESNPC* apNpc) noexcept
 {
-    constexpr uint32_t kProtected = 1u << 11; // ACBS Protected
     if (!UI::Get() || UI::Get()->numPausesGame || UI::Get()->modal ||
         apActor->GetExtension()->Reconciliation != ActorExtension::ReconciliationStage::None ||
         apActor->IsDisabled() || apActor->IsDeleted() || apActor->IsStillLoading() ||
         apNpc->IsDisabled() || apNpc->IsDeleted() || apNpc->IsStillLoading() ||
-        !apActor->GetNiNode() || apActor->IsEssential() || apNpc->actorData.IsEssential() ||
-        (apNpc->actorData.actorBaseFlags & kProtected) || apActor->IsMount() ||
+        !apActor->GetNiNode() || apActor->IsEssential() || apActor->IsMount() ||
+        !MemorySession::EligibleBase(apNpc->actorData.actorBaseFlags, apNpc->actorData.IsEssential(),
+                                     apNpc->actorData.baseTemplateForm || apNpc->actorData.templateUseFlags || apNpc->faceNPC,
+                                     apNpc->IsTemporary()) ||
         apActor->GetCurrentScene() || UI::Get()->GetMenuOpen("Dialogue Menu") ||
         apActor->extraData.GetByType(ExtraDataType::SceneData) ||
-        apActor->extraData.GetByType(ExtraDataType::AliasInstanceArray) ||
+        apActor->extraData.HasQuestObjectAlias() || apActor->extraData.GetByType(ExtraDataType::AliasInstanceArray) ||
         apActor->extraData.GetByType(ExtraDataType::Faction))
         return false;
 
@@ -179,7 +176,7 @@ bool WorldMemoryService::Managed(Actor* apActor) const noexcept
     if (!m_enabled || !apActor || apActor->formID == 0x14 || apActor->IsTemporary() || apActor->GetExtension()->IsPlayer())
         return false;
     const auto* npc = Cast<TESNPC>(apActor->baseForm);
-    return npc && (npc->actorData.actorBaseFlags & kFlagUnique) && !(npc->actorData.actorBaseFlags & kFlagRespawns);
+    return npc && MemorySession::ManagedBase(npc->actorData.actorBaseFlags);
 }
 
 void WorldMemoryService::Observe(Actor* apActor) noexcept

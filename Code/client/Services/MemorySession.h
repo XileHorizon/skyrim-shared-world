@@ -7,6 +7,20 @@
 // One save, one Hello. A receipt never opens the gate.
 struct MemorySession
 {
+    // ACBS record flags, not runtime Actor flags.
+    static bool ManagedBase(uint32_t aFlags) noexcept
+    {
+        constexpr uint32_t kRespawns = 1u << 3;
+        constexpr uint32_t kUnique = 1u << 5;
+        return (aFlags & kUnique) && !(aFlags & kRespawns);
+    }
+
+    static bool EligibleBase(uint32_t aFlags, bool aEssential, bool aTemplate, bool aTemporary) noexcept
+    {
+        constexpr uint32_t kProtected = 1u << 11;
+        return ManagedBase(aFlags) && !(aFlags & kProtected) && !aEssential && !aTemplate && !aTemporary;
+    }
+
     struct Observation
     {
         bool Alive{};
