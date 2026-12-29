@@ -70,7 +70,16 @@ inline Status Read(const fs::path& acPath, std::string& aText) noexcept
     std::string text;
     char buffer[8192];
     while (const size_t cRead = std::fread(buffer, 1, sizeof(buffer), pFile))
+    {
+        // More than twice the maximum encoded ledger. Never allocate an
+        // unbounded buffer for a damaged file or mistaken restore request.
+        if (text.size() + cRead > 16 * 1024 * 1024)
+        {
+            std::fclose(pFile);
+            return Status::Error;
+        }
         text.append(buffer, cRead);
+    }
     const bool cComplete = std::feof(pFile) && !std::ferror(pFile);
     if (std::fclose(pFile) != 0 || !cComplete)
         return Status::Error;

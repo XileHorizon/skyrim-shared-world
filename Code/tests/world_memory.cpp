@@ -213,3 +213,46 @@ TEST_CASE("Memory validates character binding and complete plugin records", "[wo
     REQUIRE_FALSE(loaded.FromText("worldmemory 1\nclock 10 20 10\ndead|17|test.esm|42|x\nundone|17|Test.ESM|42|x\nend 2\n"));
     REQUIRE(loaded.ToText() == state.ToText());
 }
+
+#include <WorldOwner.h>
+TEST_CASE("Only a single verified owner may feed the clock", "[worldmemory]")
+{
+    WorldOwner owner;
+    REQUIRE(owner.Ready());
+    owner.Join(5);
+    REQUIRE_FALSE(owner.Ready());
+    owner.Confirmed = true;
+    REQUIRE(owner.Ready());
+    owner.Join(8);
+    REQUIRE_FALSE(owner.Sole(5));
+    REQUIRE_FALSE(owner.Sole(8));
+    REQUIRE_FALSE(owner.Ready());
+    owner.Leave(5);
+    REQUIRE_FALSE(owner.Ready());
+    REQUIRE(owner.Sole(8));
+    owner.Leave(8);
+    REQUIRE(owner.Ready());
+}
+
+#include <WorldPlugins.h>
+TEST_CASE("Death keys require a unique mapping on the reporting connection", "[worldmemory]")
+{
+    struct Entry { uint32_t id; };
+    const std::map<std::string, Entry> standard{{"Test.ESM", {3}}, {"test.esm", {6}}, {"Other.esp", {8}}};
+    const std::map<std::string, Entry> lite{{"Light.esp", {4}}};
+    std::vector<std::string> names{"Test.ESM", "Light.esp"};
+    std::vector<uint16_t> ids{3, 4};
+    const WorldPlugins mods(names, ids, standard, lite);
+    State::Key key;
+    REQUIRE(mods.Lookup(3, 0xffffff, key));
+    REQUIRE(key.first == "test.esm");
+    REQUIRE_FALSE(mods.Lookup(3, 0, key));
+    REQUIRE_FALSE(mods.Lookup(8, 42, key));
+    REQUIRE_FALSE(mods.Lookup(4, 4096, key));
+    REQUIRE(mods.Lookup(4, 4095, key));
+    ids[1] = 8;
+    REQUIRE_FALSE(WorldPlugins(names, ids, standard, lite).Valid);
+    names[1] = "test.esm";
+    ids[1] = 6;
+    REQUIRE_FALSE(WorldPlugins(names, ids, standard, lite).Valid);
+}

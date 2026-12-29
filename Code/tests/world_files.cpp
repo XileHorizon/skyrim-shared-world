@@ -167,3 +167,45 @@ TEST_CASE("World files: rapid backups keep the newest sixty and leave unrelated 
     for (int i = 5; i < 65; ++i)
         REQUIRE(saved.contains(std::to_string(i)));
 }
+
+#include <WorldStore.h>
+
+TEST_CASE("World restore transaction retains requests and retries failed writes", "[worldfiles][worldmemory]")
+{
+    using namespace WorldStore;
+    using R = RestoreResult;
+    Scratch scratch;
+    const auto& root = scratch.Dir;
+    WorldMemoryState state;
+    Writes writes;
+    REQUIRE(state.Bind(42));
+    state.OwnerClock(10, true);
+    const auto original = state.ToText();
+    REQUIRE(state.RecordDeath({"test.esp", 10}, "Test"));
+    const auto current = state.ToText();
+    REQUIRE(Write(root / kRestore, original));
+    REQUIRE(Write(root / kBackups, "blocked"));
+    REQUIRE(writes.Save(root, state, 100));
+    REQUIRE(Restore(root, state, writes) == R::Pending);
+    REQUIRE(state.ToText() == current);
+    std::string bytes;
+    REQUIRE(Read(root / kFile, bytes) == Status::Ok);
+    REQUIRE(bytes == current);
+    REQUIRE(fs::remove(root / kBackups));
+    fs::rename(root / kFile, root / "previous");
+    REQUIRE(fs::create_directory(root / kFile));
+    REQUIRE(Restore(root, state, writes) == R::Pending);
+    REQUIRE(state.ToText() == current);
+    REQUIRE(Read(root / kRestore, bytes) == Status::Ok);
+    REQUIRE(bytes == original);
+    REQUIRE_FALSE(writes.Save(root, state, 200));
+    REQUIRE(writes.Due(201));
+    REQUIRE(fs::remove(root / kFile));
+    REQUIRE(writes.Save(root, state, 201));
+    REQUIRE_FALSE(writes.Due(30201));
+    REQUIRE(Restore(root, state, writes) == R::Applied);
+    REQUIRE_FALSE(state.IsDead({"test.esp", 10}));
+    REQUIRE(Read(root / kFile, bytes) == Status::Ok);
+    REQUIRE(bytes == state.ToText());
+    REQUIRE(Restore(root, state, writes) == R::Missing);
+}

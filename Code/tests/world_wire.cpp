@@ -65,6 +65,9 @@ TEST_CASE("World memory packets are atomic, bounded and nonce-bound", "[worldmem
     REQUIRE(msg == NotifyWorldMemory{});
 
     WorldMemoryRequest request;
+    request.Kind = WorldMemoryRequest::Type::Loading;
+    request.Nonce = 98;
+    CheckWire(request);
     request.Kind = WorldMemoryRequest::Type::Hello;
     request.Nonce = 99;
     request.Identity = 0x123456789abcdef0ull;

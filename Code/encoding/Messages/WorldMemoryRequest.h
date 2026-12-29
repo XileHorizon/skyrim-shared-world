@@ -15,6 +15,7 @@ struct WorldMemoryRequest final : ClientMessage
         Hello, // joined, or loaded a save: Clock. Answered with everything the world remembers
         Clock, // Clock, every few seconds
         Death, // Id and Name
+        Loading, // revoke the previous save before the next settled Hello
         Count
     };
 

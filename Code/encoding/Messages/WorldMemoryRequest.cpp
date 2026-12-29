@@ -7,6 +7,8 @@ bool WorldMemoryRequest::Valid() const noexcept
 {
     if (!Nonce || Name.size() > WorldWire::kMaxText || Name.find('\0') != String::npos)
         return false;
+    if (Kind == Type::Loading)
+        return !Identity && !Clock && !Epoch && !Entity && Id == GameId{} && Name.empty();
     if (Kind == Type::Death)
         return WorldWire::ValidId(Id) && Epoch && !Identity && Clock == 0;
     return (Kind == Type::Hello || Kind == Type::Clock) && std::isfinite(Clock) && Clock >= 0 && Clock <= 100000 &&
