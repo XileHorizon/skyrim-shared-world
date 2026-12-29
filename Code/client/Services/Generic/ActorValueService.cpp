@@ -267,7 +267,8 @@ void ActorValueService::RunDeathStateUpdates() noexcept
             requestChange.OwnershipEpoch = localComponent.OwnershipEpoch;
             requestChange.IsDead = isDead;
 
-            m_transport.Send(requestChange);
+            if (!m_transport.Send(requestChange))
+                localComponent.IsDead = !isDead;
         }
     }
 }
@@ -296,6 +297,8 @@ void ActorValueService::OnHealthChangeBroadcast(const NotifyHealthChangeBroadcas
     }
 
     const float newHealth = pActor->GetActorValue(ActorValueInfo::kHealth) + acMessage.DeltaHealth;
+    if (m_world.GetWorldMemoryService().Managed(pActor) && (pActor->IsDead() || (pActor->GetExtension()->IsRemote() && !(newHealth > 0))))
+        return;
     pActor->ForceActorValue(ActorValueOwner::ForceMode::DAMAGE, ActorValueInfo::kHealth, newHealth);
 
     const float health = pActor->GetActorValue(ActorValueInfo::kHealth);
@@ -303,7 +306,7 @@ void ActorValueService::OnHealthChangeBroadcast(const NotifyHealthChangeBroadcas
     {
         ActorExtension* pExtension = pActor->GetExtension();
         // Players should never be killed
-        if (!pExtension->IsPlayer())
+        if (!pExtension->IsPlayer() && !(pExtension->IsRemote() && m_world.GetWorldMemoryService().Managed(pActor)))
             pActor->Kill();
     }
 
@@ -357,7 +360,7 @@ void ActorValueService::OnActorMaxValueChanges(const NotifyActorMaxValueChanges&
 
     for (const auto& [key, value] : acMessage.Values)
     {
-        if (key == ActorValueInfo::kDragonSouls)
+        if (key == ActorValueInfo::kDragonSouls || (key == ActorValueInfo::kHealth && m_world.GetWorldMemoryService().Managed(pActor)))
             continue;
 
         spdlog::debug("Actor max value update, server ID: {:X}, key: {}, value: {}", acMessage.Id, key, value);
@@ -388,6 +391,13 @@ void ActorValueService::OnDeathStateChange(const NotifyDeathStateChange& acMessa
     // Players should never be killed
     if (pExtension->IsPlayer())
         return;
+
+    if (m_world.GetWorldMemoryService().Managed(pActor))
+    {
+        if (auto* pRemote = m_world.try_get<RemoteComponent>(*entity))
+            pRemote->DeadEpoch = acMessage.IsDead ? acMessage.OwnershipEpoch : 0;
+        return;
+    }
 
     if (pActor->IsDead() != acMessage.IsDead)
     {

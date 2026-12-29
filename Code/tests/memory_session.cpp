@@ -1,0 +1,89 @@
+#include <catch2/catch.hpp>
+#include "../client/Services/MemorySession.h"
+
+TEST_CASE("Only this save's active answer permits memory work", "[worldmemory]")
+{
+    MemorySession session;
+    session.Reset();
+    const auto nonce = session.Nonce;
+    REQUIRE_FALSE(session.Accepts(nonce, false));
+    session.Hello = true;
+    REQUIRE(session.Accepts(nonce, false));
+    session.Snapshot(true, {42}, {});
+    REQUIRE_FALSE(session.Accepts(nonce, true));
+    session.Reset();
+    session.Hello = true;
+    REQUIRE_FALSE(session.Accepts(nonce, false));
+    REQUIRE_FALSE(session.Active);
+    REQUIRE(session.Dead.empty());
+    session.Snapshot(false, {}, {});
+    REQUIRE_FALSE(session.Active);
+}
+
+TEST_CASE("Deaths before assignment or during pause survive until acknowledged", "[worldmemory]")
+{
+    MemorySession s;
+    s.Reset();
+    s.Actors[1].Observe(true, true, false); // event before first sample
+    s.Actors[2].Observe(false, false, false);
+    s.Actors[2].Observe(true, false, false);
+    s.Actors[3].Observe(true, false, false); // corpse already in save
+    REQUIRE_FALSE(s.Report(1, true, true));
+    s.Snapshot(true, {}, {});
+    REQUIRE_FALSE(s.Report(1, false, true));
+    REQUIRE_FALSE(s.Report(1, true, false));
+    REQUIRE(s.Report(1, true, true));
+    REQUIRE(s.Report(2, true, true));
+    REQUIRE_FALSE(s.Report(3, true, true));
+    s.Snapshot(false, {}, {});
+    REQUIRE_FALSE(s.Report(1, true, true));
+    s.Snapshot(true, {1}, {});
+    REQUIRE(s.Report(1, true, true)); // receipt lost
+    s.Actors[1].Pending = false;
+    REQUIRE_FALSE(s.Report(1, true, true));
+}
+
+TEST_CASE("Repair failures are bounded; rollback never suppresses a subsequent death", "[worldmemory]")
+{
+    MemorySession s;
+    s.Reset();
+    s.Snapshot(true, {42}, {});
+    auto& obs = s.Actors[42];
+    REQUIRE_FALSE(obs.TryRepair(false, true));
+    REQUIRE_FALSE(obs.TryRepair(true, false));
+    REQUIRE(obs.TryRepair(true, true));
+    obs.Observe(false, false, true);
+    REQUIRE(obs.TryRepair(true, true));
+    obs.Observe(true, true, true);
+    REQUIRE_FALSE(obs.AwaitingResult);
+    REQUIRE_FALSE(obs.TryRepair(true, true));
+    REQUIRE_FALSE(obs.Pending);
+    s.Snapshot(false, {}, {});
+    s.Snapshot(true, {}, {42});
+    s.Actors[42].Observe(true, false, false);
+    REQUIRE_FALSE(s.Report(42, true, true));
+    s.Actors[42].Observe(false, false, false);
+    s.Actors[42].Observe(true, false, false);
+    REQUIRE(s.Report(42, true, true));
+}
+
+TEST_CASE("Only the current grant may apply remembered deaths", "[worldmemory]")
+{
+    MemorySession s;
+    s.Snapshot(true, {42}, {});
+    REQUIRE_FALSE(s.RepairAllowed(42, 0, 0, 0, false));
+    REQUIRE_FALSE(s.RepairAllowed(42, 1, 2, 2, true));
+    REQUIRE_FALSE(s.RepairAllowed(42, 0, 2, 1, true));
+    REQUIRE_FALSE(s.RepairAllowed(42, 1, 0, 0, true));
+    REQUIRE_FALSE(s.RepairAllowed(43, 1, 0, 0, false));
+    REQUIRE(s.RepairAllowed(42, 1, 0, 0, false));
+    REQUIRE(s.RepairAllowed(42, 0, 2, 2, true));
+    s.Snapshot(false, {}, {});
+    REQUIRE_FALSE(s.RepairAllowed(42, 1, 0, 0, false));
+    REQUIRE_FALSE(s.RepairAllowed(42, 0, 2, 2, true));
+    s.Actors[42].Observe(false, false, true, true);
+    s.Actors[42].Observe(true, true, true, true);
+    s.Snapshot(true, {}, {42});
+    REQUIRE_FALSE(s.RepairAllowed(42, 0, 2, 2, true));
+    REQUIRE(s.Report(42, true, true));
+}

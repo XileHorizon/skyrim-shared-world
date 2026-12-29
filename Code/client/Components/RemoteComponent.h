@@ -18,4 +18,5 @@ struct RemoteComponent
     uint32_t Id;
     uint32_t CachedRefId;
     uint32_t OwnershipEpoch;
+    uint32_t DeadEpoch{}; // authoritative dead state only for this remote ownership grant
 };

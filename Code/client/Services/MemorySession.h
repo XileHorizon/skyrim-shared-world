@@ -1,0 +1,105 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <set>
+
+// One save, one Hello. A receipt never opens the gate.
+struct MemorySession
+{
+    struct Observation
+    {
+        bool Alive{};
+        bool Pending{};
+        bool Warned{};
+        bool AwaitingResult{};
+        uint8_t Attempts{};
+        uint8_t Reports{};
+        bool DiedDuringPause{};
+
+        void Observe(bool aDead, bool aEvent, bool aRemembered, bool aPaused = false) noexcept
+        {
+            if (!aDead)
+            {
+                Alive = true;
+                Pending = DiedDuringPause = false;
+                return;
+            }
+            if (!Attempts && (Alive || aEvent))
+            {
+                if (!aRemembered)
+                    Pending = true;
+                else if (aPaused)
+                    DiedDuringPause = true;
+            }
+            Alive = false;
+            AwaitingResult = false;
+        }
+
+        bool TryRepair(bool aAuthoritative, bool aSafe) noexcept
+        {
+            if (!aAuthoritative || !aSafe || Attempts >= 2)
+                return false;
+            ++Attempts;
+            AwaitingResult = true;
+            return true;
+        }
+    };
+
+    void Reset()
+    {
+        if (!++Nonce)
+            ++Nonce;
+        Hello = Active = false;
+        Dead.clear();
+        Undone.clear();
+        Actors.clear();
+    }
+
+    bool Accepts(uint32_t aNonce, bool aLoading) const noexcept
+    {
+        return Hello && !aLoading && aNonce == Nonce;
+    }
+
+    void Snapshot(bool aActive, std::set<uint32_t> aDead, std::set<uint32_t> aUndone)
+    {
+        Active = aActive;
+        if (!Active)
+            return; // retain history to distinguish a repair from a new death
+        for (uint32_t id : Dead)
+            if (!aDead.contains(id))
+            {
+                // Only an observed new death during the pause may cross the
+                // rollback boundary, never an old corpse or an unacked report.
+                const bool held = Actors[id].DiedDuringPause;
+                Actors.erase(id);
+                if (held)
+                    Actors[id].Pending = true;
+            }
+        for (auto& [id, obs] : Actors)
+            obs.DiedDuringPause = false;
+        Dead.swap(aDead);
+        Undone.swap(aUndone);
+    }
+
+    // The live grant and the memory must agree. A remote actor additionally
+    // needs an authoritative death in this exact ownership epoch.
+    bool RepairAllowed(uint32_t aId, uint32_t aLocal, uint32_t aRemote, uint32_t aDeadEpoch, bool aIsRemote) const
+    {
+        if (!Active || !Dead.contains(aId))
+            return false;
+        return aIsRemote ? !aLocal && aRemote && aRemote == aDeadEpoch : aLocal && !aRemote;
+    }
+
+    bool Report(uint32_t aId, bool aOwner, bool aMapped) const
+    {
+        const auto it = Actors.find(aId);
+        return Active && aOwner && aMapped && it != Actors.end() && it->second.Pending;
+    }
+
+    uint32_t Nonce{};
+    bool Hello{};
+    bool Active{};
+    std::set<uint32_t> Dead, Undone;
+    std::map<uint32_t, Observation> Actors;
+};
