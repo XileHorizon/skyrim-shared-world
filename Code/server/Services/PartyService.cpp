@@ -416,7 +416,7 @@ void PartyService::BroadcastPartyInfo(uint32_t aPartyId) noexcept
     if (itor == std::end(m_parties))
         return;
 
-    auto& party = itor->second;
+    auto& party = itor.value();
     auto& members = party.Members;
 
     NotifyPartyInfo message;
