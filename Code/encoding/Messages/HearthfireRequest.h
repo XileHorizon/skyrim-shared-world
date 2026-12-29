@@ -20,5 +20,10 @@ struct HearthfireRequest final : ClientMessage
 
     bool operator==(const HearthfireRequest& acRhs) const noexcept { return GetOpcode() == acRhs.GetOpcode() && Payload == acRhs.Payload; }
 
+    bool Valid() const noexcept
+    {
+        return Payload.Valid() && (Payload.Kind == HearthfireKind::Hello || Payload.Kind == HearthfireKind::State);
+    }
+
     HearthfirePayload Payload{};
 };

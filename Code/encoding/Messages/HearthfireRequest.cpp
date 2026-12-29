@@ -2,7 +2,10 @@
 
 void HearthfireRequest::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
 {
-    Payload.Serialize(aWriter);
+    if (Valid())
+        Payload.Serialize(aWriter);
+    else
+        aWriter.WriteBits(0, 32);
 }
 
 void HearthfireRequest::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept
@@ -10,4 +13,6 @@ void HearthfireRequest::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) n
     ClientMessage::DeserializeRaw(aReader);
 
     Payload.Deserialize(aReader);
+    if (!Valid())
+        Payload = {};
 }

@@ -20,5 +20,10 @@ struct NotifyHearthfire final : ServerMessage
 
     bool operator==(const NotifyHearthfire& acRhs) const noexcept { return GetOpcode() == acRhs.GetOpcode() && Payload == acRhs.Payload; }
 
+    bool Valid() const noexcept
+    {
+        return Payload.Valid() && (Payload.Kind == HearthfireKind::State || Payload.Kind == HearthfireKind::Clear || Payload.Kind == HearthfireKind::Paused);
+    }
+
     HearthfirePayload Payload{};
 };

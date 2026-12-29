@@ -16,6 +16,7 @@
 #include <Forms/TESObjectCELL.h>
 #include <Games/TES.h>
 #include <PlayerCharacter.h>
+#include <Interface/UI.h>
 #include <TESObjectREFR.h>
 
 #include <Utils.h>
@@ -43,16 +44,27 @@ const HouseInfo kHouses[HearthfireService::kHouseCount] = {
 
 // Pieces are checked this often; building is slow, and the game takes a moment to switch a piece.
 constexpr auto kScanInterval = std::chrono::seconds(2);
-// How long a switch we asked for may take to show in the reference's flags.
-constexpr auto kSettleTime = std::chrono::seconds(6);
-// A building tool this close to a house's site marker (game units) belongs to that house. The plots are far apart.
-constexpr float kPlotRadius = 6000.f;
+
+bool InGame() noexcept
+{
+    const PlayerCharacter* pPlayer = PlayerCharacter::Get();
+    UI* pUI = UI::Get();
+    return pPlayer && pPlayer->parentCell && pUI && !pUI->GetMenuOpen(BSFixedString("Loading Menu")) && !pUI->GetMenuOpen(BSFixedString("Main Menu"));
+}
+
+const char* PlayerName() noexcept
+{
+    PlayerCharacter* pPlayer = PlayerCharacter::Get();
+    const TESNPC* pNpc = pPlayer && pPlayer->baseForm ? Cast<TESNPC>(pPlayer->baseForm) : nullptr;
+    return pNpc ? pNpc->fullName.value.AsAscii() : nullptr;
+}
 } // namespace
 
 HearthfireService::HearthfireService(World& aWorld, entt::dispatcher& aDispatcher, TransportService& aTransport) noexcept
     : m_world(aWorld)
     , m_transport(aTransport)
 {
+    EventDispatcherManager::Get()->loadGameEvent.RegisterSink(this);
     m_updateConnection = aDispatcher.sink<UpdateEvent>().connect<&HearthfireService::OnUpdate>(this);
     m_connectedConnection = aDispatcher.sink<ConnectedEvent>().connect<&HearthfireService::OnConnected>(this);
     m_disconnectedConnection = aDispatcher.sink<DisconnectedEvent>().connect<&HearthfireService::OnDisconnected>(this);
@@ -65,8 +77,11 @@ bool HearthfireService::Resolve() noexcept
         return true;
     if (m_missing)
         return false;
-    const Mod* pMod = ModManager::Get()->GetByName("HearthFires.esm");
-    if (!pMod || !pMod->IsLoaded())
+    ModManager* pManager = ModManager::Get();
+    if (!pManager)
+        return false;
+    const Mod* pMod = pManager->GetByName("HearthFires.esm");
+    if (!pMod || !pMod->IsLoaded() || pMod->IsLite())
     {
         m_missing = true;
         spdlog::info("[HearthfireService]: HearthFires.esm isn't loaded, houses aren't shared");
@@ -76,21 +91,100 @@ bool HearthfireService::Resolve() noexcept
     return true;
 }
 
+BSTEventResult HearthfireService::OnEvent(const TESLoadGameEvent*, const EventDispatcher<TESLoadGameEvent>*)
+{
+    m_loaded = true; // also revokes tool permissions before the next main-thread update
+    return BSTEventResult::kOk;
+}
+
+void HearthfireService::Publish(const HearthfireTools& acPolicy) noexcept
+{
+    std::lock_guard lock(m_policyMutex);
+    m_policy = acPolicy;
+    if (m_policy.Enabled && m_pMod)
+        m_policy.Prefix = m_pMod->GetFormId(0);
+}
+
+void HearthfireService::Reset() noexcept
+{
+    Publish(HearthfireTools{m_enabled});
+    m_loaded = false;
+    m_blocked = false;
+    m_session.Reset();
+    m_nextScan = {};
+    m_warned = false;
+}
+
+void HearthfireService::OnConnected(const ConnectedEvent&) noexcept
+{
+    m_enabled = m_world.GetServerSettings().SharedHouses;
+    Reset();
+}
+
+void HearthfireService::OnDisconnected(const DisconnectedEvent&) noexcept
+{
+    if (m_enabled && !m_loaded && InGame())
+    {
+        const char* cpName = PlayerName();
+        if (cpName && m_session.Name == cpName)
+            for (uint8_t house = 0; house < kHouseCount; ++house)
+                Restore(house);
+    }
+    m_enabled = false;
+    Reset();
+}
+
+void HearthfireService::Warn(const char* apMessage) noexcept
+{
+    if (m_warned)
+        return;
+    m_warned = true;
+    spdlog::warn("[Hearthfire] {}", apMessage);
+    Utils::ShowHudMessage(apMessage);
+}
+
+void HearthfireService::OnNotify(const NotifyHearthfire& acMessage) noexcept
+{
+    const auto& cReply = acMessage.Payload;
+    if (!m_enabled || m_loaded || !acMessage.Valid() || cReply.Nonce != m_session.Nonce)
+        return;
+    if (cReply.Kind == HearthfireKind::Paused)
+    {
+        Publish(HearthfireTools{true});
+        m_session.Retry();
+        m_nextScan = std::chrono::steady_clock::now() + kScanInterval;
+        Warn("House sharing paused. Check the server files and character names.");
+        return;
+    }
+    const bool cFirst = m_session.Answers[cReply.House].Kind == HearthfireKind::Invalid;
+    if (!m_session.Accept(cReply))
+        return;
+    if (cFirst && cReply.Kind == HearthfireKind::State && cReply.Owner != m_session.Name)
+        spdlog::info("[Hearthfire] Visiting {} as a guest ({} pieces)", kHouses[cReply.House].Name, cReply.Built.size());
+    if (m_session.Ready())
+        m_nextScan = {};
+}
+
 void HearthfireService::OnUpdate(const UpdateEvent&) noexcept
 {
-    if (!m_transport.IsOnline() || !Resolve())
+    if (!m_enabled || !m_transport.IsOnline())
         return;
-    PlayerCharacter* pPlayer = PlayerCharacter::Get();
-    if (!pPlayer || !pPlayer->parentCell)
-        return;
-
-    if (!m_helloSent)
+    if (m_loaded)
+        Reset(); // discard, never replay a different save's original flags
+    if (!InGame() || !Resolve())
     {
-        HearthfireRequest hello;
-        hello.Payload.Kind = HearthfireKind::Hello;
-        m_helloSent = m_transport.Send(hello);
-        if (!m_helloSent)
-            return;
+        Publish(HearthfireTools{true});
+        return;
+    }
+    if (m_blocked.exchange(false))
+        Utils::ShowHudMessage("Building is locked until the server confirms you own this plot.");
+
+    const char* cpName = PlayerName();
+    if (!cpName || !HearthfirePayload::ValidName(cpName) || (!m_session.Name.empty() && m_session.Name != cpName))
+    {
+        Publish(HearthfireTools{true});
+        Warn("House sharing paused: reconnect with a valid character name.");
+        return;
     }
 
     const auto cNow = std::chrono::steady_clock::now();
@@ -98,204 +192,111 @@ void HearthfireService::OnUpdate(const UpdateEvent&) noexcept
         return;
     m_nextScan = cNow + kScanInterval;
 
-    for (uint8_t index = 0; index < kHouseCount; ++index)
+    HearthfireTools policy{true};
+    if (!m_session.Ready())
     {
-        House& house = m_houses[index];
-        const bool cGuest = IsGuest(index);
-        const bool cOwned = !cGuest && IsOwned(index);
-
-        if (cOwned)
-        {
-            // Bought while we showed someone else's house here: theirs goes, the land stays bought.
-            if (!house.Changed.empty())
-            {
-                spdlog::info("[HearthfireService]: {} is ours now, no longer showing {}'s", kHouses[index].Name, house.ShownOwner);
-                Restore(index, true);
-            }
-
-            Vector<uint32_t> built = ReadBuilt(index);
-            if (!house.Owned || !house.Reported || built != house.Sent)
-            {
-                HearthfireRequest request;
-                request.Payload.Kind = HearthfireKind::State;
-                request.Payload.House = index;
-                request.Payload.Built = built;
-                if (m_transport.Send(request))
-                {
-                    spdlog::info("[HearthfireService]: shared our {} ({} piece(s) built)", kHouses[index].Name, built.size());
-                    house.Sent = std::move(built);
-                    house.Reported = true;
-                }
-            }
-        }
-        else
-        {
-            if (house.Owned || !house.Reported)
-            {
-                HearthfireRequest request;
-                request.Payload.Kind = HearthfireKind::NotOwned;
-                request.Payload.House = index;
-                if (m_transport.Send(request))
-                {
-                    // What the server showed us until now may be our own house: wait for whose it is now.
-                    if (house.Owned && !cGuest)
-                    {
-                        house.HasShown = false;
-                        house.Shown.clear();
-                    }
-                    house.Reported = true;
-                    house.Sent.clear();
-                }
-            }
-            if (house.HasShown)
-                Show(index);
-        }
-        house.Owned = cOwned;
-    }
-}
-
-void HearthfireService::OnConnected(const ConnectedEvent&) noexcept
-{
-    m_helloSent = false;
-    m_nextScan = {};
-    for (House& house : m_houses)
-        house.Reported = false;
-}
-
-void HearthfireService::OnDisconnected(const DisconnectedEvent&) noexcept
-{
-    RestoreAll();
-    m_helloSent = false;
-    for (House& house : m_houses)
-    {
-        house.Reported = false;
-        house.HasShown = false;
-        house.ShownOwner.clear();
-        house.Shown.clear();
-    }
-}
-
-void HearthfireService::OnNotify(const NotifyHearthfire& acMessage) noexcept
-{
-    const HearthfirePayload& cPayload = acMessage.Payload;
-    if (cPayload.House >= kHouseCount || !Resolve())
+        Publish(policy);
+        m_session.Name = cpName;
+        HearthfireRequest hello;
+        hello.Payload.Kind = HearthfireKind::Hello;
+        hello.Payload.Owner = m_session.Name;
+        hello.Payload.Nonce = m_session.Nonce;
+        m_transport.Send(hello);
         return;
-    House& house = m_houses[cPayload.House];
-    const char* cpName = kHouses[cPayload.House].Name;
+    }
 
-    if (cPayload.Kind == HearthfireKind::State)
+    for (uint8_t index = 0; index < kHouseCount && !m_loaded; ++index)
     {
-        const bool cNewOwner = !house.HasShown || house.ShownOwner != cPayload.Owner;
-        house.HasShown = true;
-        house.ShownOwner = cPayload.Owner;
-        house.Shown.clear();
-        house.Shown.insert(cPayload.Built.begin(), cPayload.Built.end());
-        spdlog::info("[HearthfireService]: {}'s {} has {} piece(s) built", cPayload.Owner, cpName, cPayload.Built.size());
-        if (cNewOwner && (IsGuest(cPayload.House) || !IsOwned(cPayload.House)))
-            Utils::ShowHudMessage(fmt::format("{} built {}: you can visit it.", cPayload.Owner, cpName).c_str());
-        m_nextScan = {};
+        const auto& cAnswer = m_session.Answers[index];
+        const auto& cInfo = kHouses[index];
+        const auto* pSite = Cast<TESObjectREFR>(TESForm::GetById(m_pMod->GetFormId(cInfo.SiteMarker)));
+        auto& plot = policy.Plots[index];
+        plot.Interiors[0] = m_pMod->GetFormId(cInfo.Interiors[0]);
+        plot.Interiors[1] = m_pMod->GetFormId(cInfo.Interiors[1]);
+        if (pSite)
+        {
+            plot.Located = true;
+            plot.X = pSite->position.x;
+            plot.Y = pSite->position.y;
+        }
+
+        const bool cOwner = m_session.CanBuild(index, cpName);
+        if (!cOwner && cAnswer.Kind == HearthfireKind::State)
+        {
+            Show(index); // reconcile every reference, even when no changes were tracked in this save
+            continue;
+        }
+
+        if (!pSite)
+            continue; // missing data isn't a negative scan
+        TESForm* pDeed = TESForm::GetById(m_pMod->GetFormId(cInfo.Deed));
+        if (!pDeed)
+            continue;
+        const bool cHasDeed = PlayerCharacter::Get()->GetItemCountInInventory(pDeed) > 0;
+        // A marker alone can have been saved by a visitor. Require a deed for a first claim.
+        if (!cOwner && !cHasDeed)
+            continue;
+        plot.Allowed = cOwner && (cHasDeed || !pSite->IsDisabled());
+
+        HearthfireRequest request;
+        auto& report = request.Payload;
+        report.Kind = HearthfireKind::State;
+        report.Owner = m_session.Name;
+        report.House = index;
+        report.Nonce = m_session.Nonce;
+        if (!ReadBuilt(index, report.Built))
+        {
+            Warn("Some house pieces are unavailable. Keeping the server's last layout.");
+            continue;
+        }
+        // Only the echoed, durably saved report suppresses a retry. Even an empty
+        // older layout is still owned, never an implicit release.
+        if (!m_loaded && report != cAnswer && (cOwner || !report.Built.empty()))
+            m_transport.Send(request);
     }
-    else if (cPayload.Kind == HearthfireKind::Clear)
-    {
-        spdlog::info("[HearthfireService]: nobody shares {} any more", cpName);
-        house.HasShown = false;
-        house.ShownOwner.clear();
-        house.Shown.clear();
-        Restore(cPayload.House);
-    }
+    Publish(policy);
 }
 
-bool HearthfireService::IsOwned(uint8_t aHouse) noexcept
+bool HearthfireService::ReadBuilt(uint8_t aHouse, Vector<uint32_t>& aBuilt) const noexcept
 {
-    const HouseInfo& cInfo = kHouses[aHouse];
-    const House& cHouse = m_houses[aHouse];
-
-    const uint32_t cSiteId = m_pMod->GetFormId(cInfo.SiteMarker);
-    if (auto itor = cHouse.Changed.find(cSiteId); itor != cHouse.Changed.end())
-    {
-        // We switched the marker for someone else's house: what counts is how the game had it.
-        if (!itor->second)
-            return true;
-    }
-    else if (std::chrono::steady_clock::now() < cHouse.SiteSettles)
-    {
-        if (!cHouse.SiteWasDisabled)
-            return true;
-    }
-    else if (const auto* pSite = Cast<TESObjectREFR>(TESForm::GetById(cSiteId)); pSite && !pSite->IsDisabled())
-        return true;
-
-    PlayerCharacter* pPlayer = PlayerCharacter::Get();
-    TESForm* pDeed = TESForm::GetById(m_pMod->GetFormId(cInfo.Deed));
-    return pPlayer && pDeed && pPlayer->GetItemCountInInventory(pDeed) > 0;
-}
-
-bool HearthfireService::IsGuest(uint8_t aHouse) const noexcept
-{
-    const House& cHouse = m_houses[aHouse];
-    if (!m_world.GetServerSettings().SharedHouses || !cHouse.HasShown)
-        return false;
-    PlayerCharacter* pPlayer = PlayerCharacter::Get();
-    const TESNPC* pNpc = pPlayer ? Cast<TESNPC>(pPlayer->baseForm) : nullptr;
-    // The name we joined with (see TransportService::OnConnected).
-    const char* cpName = pNpc ? pNpc->fullName.value.AsAscii() : nullptr;
-    return cpName && cHouse.ShownOwner != cpName;
-}
-
-Vector<uint32_t> HearthfireService::ReadBuilt(uint8_t aHouse) const noexcept
-{
-    Vector<uint32_t> built;
     for (uint32_t id : kHouses[aHouse].Refs)
     {
         const auto* pRef = Cast<TESObjectREFR>(TESForm::GetById(m_pMod->GetFormId(id)));
-        if (pRef && !pRef->IsDisabled())
-            built.push_back(id);
+        if (!pRef)
+            return false;
+        if (!pRef->IsDisabled())
+            aBuilt.push_back(id);
     }
-    return built; // the table is sorted, so this is too
+    return true;
 }
 
 void HearthfireService::Show(uint8_t aHouse) noexcept
 {
-    House& house = m_houses[aHouse];
-    uint32_t switched = 0;
     for (uint32_t id : kHouses[aHouse].Refs)
     {
+        if (m_loaded)
+            return;
         const uint32_t cFormId = m_pMod->GetFormId(id);
         auto* pRef = Cast<TESObjectREFR>(TESForm::GetById(cFormId));
         if (!pRef)
             continue;
-        const bool cWant = house.Shown.contains(id);
+        const bool cWant = m_session.WantsPiece(aHouse, id);
         if (cWant == !pRef->IsDisabled())
             continue;
-        house.Changed.try_emplace(cFormId, pRef->IsDisabled());
+        m_session.Changed[aHouse].try_emplace(cFormId, pRef->IsDisabled());
         if (cWant)
             pRef->Enable();
         else
             pRef->Disable();
-        ++switched;
     }
-    if (switched)
-        spdlog::info("[HearthfireService]: showing {}'s {}: switched {} piece(s)", house.ShownOwner, kHouses[aHouse].Name, switched);
 }
 
-void HearthfireService::Restore(uint8_t aHouse, bool aKeepSite) noexcept
+void HearthfireService::Restore(uint8_t aHouse) noexcept
 {
-    House& house = m_houses[aHouse];
-    if (house.Changed.empty() || !m_pMod)
-        return;
-    const uint32_t cSiteId = m_pMod->GetFormId(kHouses[aHouse].SiteMarker);
-    uint32_t switched = 0;
-    for (const auto& [formId, wasDisabled] : house.Changed)
+    for (const auto& [formId, wasDisabled] : m_session.Changed[aHouse])
     {
-        if (formId == cSiteId)
-        {
-            if (aKeepSite)
-                continue;
-            house.SiteWasDisabled = wasDisabled;
-            house.SiteSettles = std::chrono::steady_clock::now() + kSettleTime;
-        }
-        // Always switched, even when the flag already says so: a switch we asked for a moment ago may still be on its
-        // way (the game fades pieces in and out), and switching a piece to the state it has does nothing.
+        if (m_loaded)
+            return;
         auto* pRef = Cast<TESObjectREFR>(TESForm::GetById(formId));
         if (!pRef)
             continue;
@@ -303,53 +304,27 @@ void HearthfireService::Restore(uint8_t aHouse, bool aKeepSite) noexcept
             pRef->Disable();
         else
             pRef->Enable();
-        ++switched;
     }
-    house.Changed.clear();
-    spdlog::info("[HearthfireService]: {} is back as this game has it ({} piece(s) put back)", kHouses[aHouse].Name, switched);
-}
-
-void HearthfireService::RestoreAll() noexcept
-{
-    for (uint8_t index = 0; index < kHouseCount; ++index)
-        Restore(index);
+    m_session.Changed[aHouse].clear();
 }
 
 bool HearthfireService::BlockActivation(TESObjectREFR* apRef) noexcept
 {
-    if (!m_pMod || !apRef || !apRef->baseForm)
+    // The hook can run on a worker. Only inspect the supplied activation target
+    // and the main thread's policy. Never look up forms or call the HUD here.
+    std::lock_guard lock(m_policyMutex);
+    const auto& policy = m_policy;
+    if (!policy.Enabled || !apRef || !apRef->baseForm)
         return false;
-    const uint32_t cBaseId = apRef->baseForm->formID;
-    const bool cIsTool = std::any_of(std::begin(HearthfireData::kBuildingTools), std::end(HearthfireData::kBuildingTools),
-                                     [this, cBaseId](uint32_t aId) { return m_pMod->GetFormId(aId) == cBaseId; });
-    if (!cIsTool)
+    const uint32_t cBase = apRef->baseForm->formID;
+    if (policy.Prefix && (cBase & 0xFF000000u) != policy.Prefix)
+        return false;
+    if (!std::binary_search(std::begin(HearthfireData::kBuildingTools), std::end(HearthfireData::kBuildingTools), cBase & 0xFFFFFFu))
         return false;
 
-    const uint32_t cCellId = apRef->parentCell ? apRef->parentCell->formID : 0;
-    for (uint8_t index = 0; index < kHouseCount; ++index)
-    {
-        const House& cHouse = m_houses[index];
-        const HouseInfo& cInfo = kHouses[index];
-        // A guest's save can match the owner's house already, with nothing to change.
-        if (cHouse.Owned || (cHouse.Changed.empty() && !IsGuest(index)))
-            continue;
-
-        bool inHouse = cCellId && (cCellId == m_pMod->GetFormId(cInfo.Interiors[0]) || cCellId == m_pMod->GetFormId(cInfo.Interiors[1]));
-        if (!inHouse)
-        {
-            const auto* pSite = Cast<TESObjectREFR>(TESForm::GetById(m_pMod->GetFormId(cInfo.SiteMarker)));
-            if (pSite)
-            {
-                const float cDx = pSite->position.x - apRef->position.x;
-                const float cDy = pSite->position.y - apRef->position.y;
-                inHouse = cDx * cDx + cDy * cDy < kPlotRadius * kPlotRadius;
-            }
-        }
-        if (inHouse)
-        {
-            Utils::ShowHudMessage(fmt::format("This is {}'s {}: only they can build here.", cHouse.ShownOwner, cInfo.Name).c_str());
-            return true;
-        }
-    }
-    return false;
+    const uint32_t cCell = apRef->parentCell ? apRef->parentCell->formID : 0;
+    if (!m_loaded && policy.Allows(cCell, apRef->position.x, apRef->position.y))
+        return false;
+    m_blocked = true;
+    return true;
 }

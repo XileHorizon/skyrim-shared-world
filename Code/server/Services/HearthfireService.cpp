@@ -1,38 +1,57 @@
 #include <Services/HearthfireService.h>
-
+#include <Services/WorldFiles.h>
 #include <GameServer.h>
 #include <World.h>
-
 #include <Events/PlayerLeaveEvent.h>
-
 #include <Messages/HearthfireRequest.h>
-
+#include <Messages/NotifyHearthfire.h>
 #include <Setting.h>
-#include <TiltedCore/Serialization.hpp>
-
-#include <algorithm>
-#include <filesystem>
 #include <fstream>
 
-using TiltedPhoques::Serialization;
+// Defined once in GameServer.cpp, also used for the authentication settings.
+extern Console::Setting<bool> bSharedHouses;
 
 namespace
 {
-Console::Setting bSharedHouses{"Gameplay:bSharedHouses", "Each Hearthfire house has one owner, the first player to buy it, whatever the other players' saves say. Everyone else is a guest there", false};
-
-constexpr char kStateFile[] = "hearthfire_houses.bin";
-constexpr uint32_t kStateMagic = 0x31464848; // "HHF1"
-constexpr size_t kMaxOwners = 64;
-
-const char* HouseName(uint8_t aHouse) noexcept
+enum class FileResult
 {
-    switch (aHouse)
-    {
-    case 0: return "Lakeview Manor";
-    case 1: return "Windstad Manor";
-    case 2: return "Heljarchen Hall";
-    default: return "?";
-    }
+    Missing,
+    Read,
+    Error
+};
+
+FileResult Read(const std::filesystem::path& acPath, size_t aLimit, std::string& aData) noexcept
+{
+    std::error_code error;
+    const auto cStatus = std::filesystem::symlink_status(acPath, error);
+    if (cStatus.type() == std::filesystem::file_type::not_found && (!error || error == std::errc::no_such_file_or_directory))
+        return FileResult::Missing;
+    if (error || !std::filesystem::is_regular_file(cStatus))
+        return FileResult::Error;
+    const auto cSize = std::filesystem::file_size(acPath, error);
+    if (error || !cSize || cSize > aLimit)
+        return FileResult::Error;
+
+    std::ifstream file(acPath, std::ios::binary);
+    aData.resize(static_cast<size_t>(cSize));
+    if (!file.read(aData.data(), static_cast<std::streamsize>(cSize)) || file.peek() != std::char_traits<char>::eof() || file.bad())
+        return FileResult::Error;
+    return FileResult::Read;
+}
+
+void Send(Player* apPlayer, const HearthfirePayload& acPayload) noexcept
+{
+    NotifyHearthfire notify;
+    notify.Payload = acPayload;
+    apPlayer->Send(notify);
+}
+
+void Pause(Player* apPlayer, uint32_t aNonce) noexcept
+{
+    HearthfirePayload paused;
+    paused.Kind = HearthfireKind::Paused;
+    paused.Nonce = aNonce;
+    Send(apPlayer, paused);
 }
 } // namespace
 
@@ -41,179 +60,129 @@ HearthfireService::HearthfireService(World& aWorld, entt::dispatcher& aDispatche
     , m_playerLeaveConnection(aDispatcher.sink<PlayerLeaveEvent>().connect<&HearthfireService::OnPlayerLeave>(this))
     , m_requestConnection(aDispatcher.sink<PacketEvent<HearthfireRequest>>().connect<&HearthfireService::OnRequest>(this))
 {
-    Load();
-    for (uint8_t house = 0; house < kHouseCount; ++house)
+    // Lock before accepting console input; changing the feature requires a restart.
+    bSharedHouses.flags = bSharedHouses.flags | Console::SettingsFlags::kLocked;
+    m_enabled = bSharedHouses;
+    if (m_enabled)
     {
-        if (!m_houses[house].empty())
-            spdlog::info("[HearthfireService]: {} is {}'s ({} piece(s) built)", HouseName(house), m_houses[house].front().Name, m_houses[house].front().Built.size());
+        m_ready = Load();
+        if (!m_ready)
+            spdlog::error("[Hearthfire] Cannot safely load houses or apply release. Sharing paused; check files and restart.");
     }
 }
 
 void HearthfireService::OnPlayerLeave(const PlayerLeaveEvent& acEvent) noexcept
 {
-    // Their houses stay: the others keep seeing them.
     m_players.erase(acEvent.pPlayer->GetId());
 }
 
 void HearthfireService::OnRequest(const PacketEvent<HearthfireRequest>& acPacket) noexcept
 {
+    const auto& cReport = acPacket.Packet.Payload;
+    if (!m_enabled || !acPacket.Packet.Valid())
+        return;
+
     Player* pPlayer = acPacket.pPlayer;
-    const HearthfirePayload& cPayload = acPacket.Packet.Payload;
-
-    if (cPayload.Kind == HearthfireKind::Hello)
-    {
-        m_players.insert(pPlayer->GetId());
-        for (uint8_t house = 0; house < kHouseCount; ++house)
-        {
-            if (!m_houses[house].empty())
-                pPlayer->Send(ShownHouse(house));
-        }
-        return;
-    }
-    if (!m_players.contains(pPlayer->GetId()) || cPayload.House >= kHouseCount)
-        return;
-
+    const uint32_t cId = pPlayer->GetId();
     const String& cName = pPlayer->GetUsername();
-    auto& owners = m_houses[cPayload.House];
-    auto itor = std::find_if(owners.begin(), owners.end(), [&cName](const Owner& acOwner) { return acOwner.Name == cName; });
-    const bool cWasShown = itor == owners.begin() && itor != owners.end();
+    if (cReport.Kind == HearthfireKind::Hello)
+        m_players.erase(cId);
+    else if (!m_players.contains(cId) || m_players.at(cId) != cReport.Nonce)
+        return;
 
-    if (cPayload.Kind == HearthfireKind::State)
+    bool ambiguous = false;
+    for (Player* pOther : m_world.GetPlayerManager())
     {
-        // A guest whose save picked up the owner's house while it was showing also thinks it's theirs. It isn't: remind
-        // them whose it is, and their game shows that one again.
-        if (bSharedHouses && !owners.empty() && !cWasShown)
+        if (pOther != pPlayer && pOther->GetUsername() == cName)
         {
-            spdlog::info("[HearthfireService]: {}'s save says they own {}, but it's {}'s", cName, HouseName(cPayload.House), owners.front().Name);
-            pPlayer->Send(ShownHouse(cPayload.House));
-            return;
+            ambiguous = true;
+            if (m_players.contains(pOther->GetId()))
+            {
+                Pause(pOther, m_players.at(pOther->GetId()));
+                m_players.erase(pOther->GetId());
+            }
         }
-
-        if (itor == owners.end())
-        {
-            if (owners.size() >= kMaxOwners)
-                return;
-            owners.push_back(Owner{cName, {}});
-            itor = owners.end() - 1;
-            spdlog::info("[HearthfireService]: {} owns {}", cName, HouseName(cPayload.House));
-        }
-        else if (itor->Built == cPayload.Built)
-            return;
-        itor->Built = cPayload.Built;
-        spdlog::info("[HearthfireService]: {}'s {} has {} piece(s) built", cName, HouseName(cPayload.House), itor->Built.size());
-        Save();
-        if (itor == owners.begin())
-            Broadcast(ShownHouse(cPayload.House));
+    }
+    if (!m_ready || ambiguous || cName != cReport.Owner)
+    {
+        m_players.erase(cId);
+        Pause(pPlayer, cReport.Nonce);
+        return;
+    }
+    if (cReport.Kind == HearthfireKind::Hello)
+    {
+        m_players.emplace(cId, cReport.Nonce);
+        for (uint8_t house = 0; house < HearthfirePayload::kHouses; ++house)
+            Send(pPlayer, m_state.Snapshot(house, cReport.Nonce));
         return;
     }
 
-    if (cPayload.Kind == HearthfireKind::NotOwned && itor != owners.end())
+    const auto cCurrent = m_state.Snapshot(cReport.House, cReport.Nonce);
+    HearthfireState next = m_state;
+    if (cCurrent == cReport || !next.Update(cName, cReport))
     {
-        spdlog::info("[HearthfireService]: {} no longer owns {}", cName, HouseName(cPayload.House));
-        owners.erase(itor);
-        Save();
-        if (cWasShown)
-            Broadcast(ShownHouse(cPayload.House));
+        Send(pPlayer, cCurrent);
+        return;
+    }
+    if (!WorldFiles::Write(m_path, next.Encode()))
+    {
+        if (!m_writeWarning)
+            spdlog::error("[Hearthfire] Save failed; retaining the last verified houses. Owner will retry.");
+        m_writeWarning = true;
+        m_players.erase(cId);
+        Pause(pPlayer, cReport.Nonce);
+        return;
+    }
+    m_writeWarning = false;
+    m_state = std::move(next);
+    spdlog::info("[Hearthfire] Saved plot {} ({} pieces)", cReport.House, cReport.Built.size());
+    for (const auto& [id, nonce] : m_players)
+    {
+        if (Player* pRecipient = m_world.GetPlayerManager().GetById(id))
+            Send(pRecipient, m_state.Snapshot(cReport.House, nonce));
     }
 }
 
-NotifyHearthfire HearthfireService::ShownHouse(uint8_t aHouse) const noexcept
+bool HearthfireService::Load() noexcept
 {
-    NotifyHearthfire notify;
-    notify.Payload.House = aHouse;
-    if (m_houses[aHouse].empty())
-    {
-        notify.Payload.Kind = HearthfireKind::Clear;
-        return notify;
-    }
-    const Owner& cOwner = m_houses[aHouse].front();
-    notify.Payload.Kind = HearthfireKind::State;
-    notify.Payload.Owner = cOwner.Name;
-    notify.Payload.Built = cOwner.Built;
-    return notify;
-}
+    const auto cRoot = WorldFiles::Root();
+    if (!cRoot.is_absolute())
+        return false;
+    m_path = cRoot / "hearthfire_houses.bin";
+    const auto cRelease = cRoot / "hearthfire_release.txt";
+    spdlog::info("[Hearthfire] State: {}; optional startup release: {}", m_path.string(), cRelease.string());
 
-void HearthfireService::Broadcast(const NotifyHearthfire& acNotify) const noexcept
-{
-    // The owner gets it too: their game ignores a house it owns itself.
-    for (uint32_t id : m_players)
-    {
-        if (Player* pPlayer = m_world.GetPlayerManager().GetById(id))
-            pPlayer->Send(acNotify);
-    }
-}
+    std::string bytes, request;
+    const FileResult cState = Read(m_path, HearthfireState::kMaxBytes, bytes);
+    if (cState == FileResult::Error || (cState == FileResult::Read && !m_state.Parse(bytes)))
+        return false;
+    const FileResult cRequest = Read(cRelease, HearthfirePayload::kMaxName + 4, request);
+    if (cRequest == FileResult::Missing)
+        return true;
+    HearthfireState next = m_state;
+    if (cRequest != FileResult::Read || !next.Release(request))
+        return false;
 
-void HearthfireService::Load() noexcept
-{
+    // Preserve all original records, including any secondary owners from legacy servers.
     std::error_code error;
-    const auto cSize = std::filesystem::file_size(kStateFile, error);
-    if (error || cSize < 8)
-        return;
-
-    std::ifstream file(kStateFile, std::ios::binary);
-    TiltedPhoques::Vector<uint8_t> bytes(cSize);
-    if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(cSize)))
-        return;
-
-    TiltedPhoques::ViewBuffer view(bytes.data(), bytes.size());
-    TiltedPhoques::Buffer::Reader reader(&view);
-    uint64_t magic{};
-    reader.ReadBits(magic, 32);
-    if (magic != kStateMagic)
+    for (unsigned i = 1; i <= 10000; ++i)
     {
-        spdlog::error("[HearthfireService]: {} isn't a Hearthfire houses file, starting without houses", kStateFile);
-        return;
-    }
-    for (auto& owners : m_houses)
-    {
-        const uint64_t cOwners = Serialization::ReadVarInt(reader);
-        for (uint64_t i = 0; i < cOwners && i < kMaxOwners; ++i)
+        const auto cBackup = cRoot / ("hearthfire_before_release_" + std::to_string(i) + ".bin");
+        const auto cStatus = std::filesystem::symlink_status(cBackup, error);
+        if (error && error != std::errc::no_such_file_or_directory)
+            return false;
+        if (cStatus.type() != std::filesystem::file_type::not_found)
+            continue;
+        if (!WorldFiles::Write(cBackup, bytes) || !WorldFiles::Write(m_path, next.Encode()))
+            return false;
+        spdlog::info("[Hearthfire] Plot released; previous state: {}", cBackup.string());
+        if (!std::filesystem::remove(cRelease, error))
         {
-            HearthfirePayload payload;
-            payload.Deserialize(reader);
-            if (payload.Kind != HearthfireKind::State || payload.Owner.empty())
-                return;
-            owners.push_back(Owner{payload.Owner, std::move(payload.Built)});
+            spdlog::error("[Hearthfire] Release committed. Remove the already-applied request before restarting.");
+            return false;
         }
+        m_state = std::move(next);
+        return true;
     }
-}
-
-void HearthfireService::Save() const noexcept
-{
-    size_t size = 64;
-    for (const auto& owners : m_houses)
-        for (const auto& cOwner : owners)
-            size += 64 + cOwner.Name.size() + cOwner.Built.size() * 5;
-
-    TiltedPhoques::Buffer buffer(size);
-    TiltedPhoques::Buffer::Writer writer(&buffer);
-    writer.WriteBits(kStateMagic, 32);
-    for (uint8_t house = 0; house < kHouseCount; ++house)
-    {
-        Serialization::WriteVarInt(writer, m_houses[house].size());
-        for (const auto& cOwner : m_houses[house])
-        {
-            HearthfirePayload payload;
-            payload.Kind = HearthfireKind::State;
-            payload.House = house;
-            payload.Owner = cOwner.Name;
-            payload.Built = cOwner.Built;
-            payload.Serialize(writer);
-        }
-    }
-
-    const std::string cTemp = std::string(kStateFile) + ".tmp";
-    {
-        std::ofstream file(cTemp, std::ios::binary | std::ios::trunc);
-        file.write(reinterpret_cast<const char*>(buffer.GetWriteData()), static_cast<std::streamsize>(writer.Size()));
-        if (!file)
-        {
-            spdlog::error("[HearthfireService]: couldn't write {}", cTemp);
-            return;
-        }
-    }
-    std::error_code error;
-    std::filesystem::rename(cTemp, kStateFile, error);
-    if (error)
-        spdlog::error("[HearthfireService]: couldn't replace {}: {}", kStateFile, error.message());
+    return false;
 }

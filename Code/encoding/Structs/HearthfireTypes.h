@@ -2,31 +2,42 @@
 
 #include <TiltedCore/Buffer.hpp>
 #include <TiltedCore/Stl.hpp>
+#include <string_view>
 
 using TiltedPhoques::String;
 using TiltedPhoques::Vector;
 
-// Hearthfire co-op: players see the homesteads (Lakeview Manor, Windstad Manor, Heljarchen Hall) other players built.
-// A house is the set of pieces its quest switched on while it was built; HearthfirePayload carries which ones are on.
-
+// State retains value 1 for existing HHF1 files. There is no automatic surrender message.
 enum class HearthfireKind : uint8_t
 {
-    Hello,    // client: send me the houses you know
-    State,    // client: my house and the pieces I built. server: the house as its owner built it (Owner)
-    NotOwned, // client: I don't own this house (any more)
-    Clear,    // server: nobody owns this house any more, show it as the game has it
-    Count
+    Hello,
+    State,
+    Paused,
+    Clear,
+    Invalid
 };
 
 struct HearthfirePayload
 {
-    bool operator==(const HearthfirePayload& acRhs) const noexcept = default;
+    static constexpr uint8_t kHouses = 3;
+    static constexpr size_t kMaxBuilt = 1024;
+    static constexpr size_t kMaxName = 128;
+
+    bool operator==(const HearthfirePayload&) const noexcept = default;
+    static bool ValidName(std::string_view aName) noexcept;
+    bool ValidState() const noexcept;
+    bool Valid() const noexcept;
 
     void Serialize(TiltedPhoques::Buffer::Writer& aWriter) const noexcept;
     void Deserialize(TiltedPhoques::Buffer::Reader& aReader) noexcept;
 
-    HearthfireKind Kind{HearthfireKind::Hello};
-    uint8_t House{};         // 0 Lakeview Manor, 1 Windstad Manor, 2 Heljarchen Hall
-    String Owner{};          // server: the owner's name
-    Vector<uint32_t> Built{}; // HearthFires.esm base ids of the house's references that are switched on, sorted
+    // Legacy disk records don't include the per-save nonce.
+    void WriteRecord(TiltedPhoques::Buffer::Writer& aWriter) const noexcept;
+    static bool ReadRecord(TiltedPhoques::Buffer::Reader& aReader, HearthfirePayload& aResult) noexcept;
+
+    HearthfireKind Kind{HearthfireKind::Invalid};
+    uint8_t House{};
+    String Owner{}; // Hello/State: exact character name, checked against the connection
+    Vector<uint32_t> Built{};
+    uint32_t Nonce{};
 };
