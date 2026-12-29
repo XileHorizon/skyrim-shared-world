@@ -3,6 +3,11 @@
 #include <World.h>
 #include <Events/EventDispatcher.h>
 #include <Games/Events.h>
+#include <Structs/QuestSyncPolicy.h>
+#include <atomic>
+#include <chrono>
+
+struct NotifyQuestSync;
 
 struct NotifyQuestUpdate;
 struct DisconnectedEvent;
@@ -31,7 +36,8 @@ struct TESQuest;
  * the quest stuck. So the leader, whose world the party follows, holds member stages that an upcoming phase checks and
  * queues later ones behind them. Members apply every stage right away.
  */
-class QuestService final : public BSTEventSink<TESQuestStartStopEvent>,
+class QuestService final : public BSTEventSink<TESLoadGameEvent>,
+                           public BSTEventSink<TESQuestStartStopEvent>,
                            BSTEventSink<TESQuestStageEvent>,
                            BSTEventSink<TESQuestStageItemDoneEvent>,
                            BSTEventSink<TESSceneEvent>,
@@ -47,15 +53,18 @@ public:
     static void DebugDumpQuests();
     static bool StopQuest(uint32_t aformId);
 
-    struct HeldStages
-    {
-        // Member stages not applied yet, sorted
-        Vector<uint16_t> Stages{};
-        // A stage per log entry of the applied stages whose fragment hasn't run yet
-        Vector<uint16_t> PendingItems{};
-    };
+    using HeldStages = QuestSync::LiveQueue;
 
 private:
+    BSTEventResult OnEvent(const TESLoadGameEvent*, const EventDispatcher<TESLoadGameEvent>*) override;
+    void OnSync(const NotifyQuestSync&) noexcept;
+    void LeaveSync() noexcept;
+    bool UpdateShared() noexcept;
+    void Publish() noexcept;
+    void CatchUp() noexcept;
+    bool Eligible(TESQuest*) const noexcept;
+    static bool Busy(TESQuest*) noexcept;
+    void Warn(uint32_t aId, const QuestProgress& acOwner, const QuestProgress& acLocal, QuestSync::Decision aPlan) noexcept;
     void OnConnected(const ConnectedEvent&) noexcept;
     void OnUpdate(const UpdateEvent&) noexcept;
     void OnDisconnected(const DisconnectedEvent&) noexcept;
@@ -80,6 +89,21 @@ private:
     // Keyed by quest form ID
     Map<uint32_t, HeldStages> m_heldStages{};
 
+    std::atomic_bool m_shared{};
+    std::atomic_bool m_loaded{};
+    std::atomic_uint32_t m_session{};
+    QuestSync::View m_view{};
+    Map<uint32_t, Vector<uint16_t>> m_observed{};
+    TiltedPhoques::Set<uint32_t> m_stopped{};
+    TiltedPhoques::Set<uint64_t> m_warned{};
+    // Catch-up only repairs run-once quests. Suppress even a delayed callback until another save loads.
+    TiltedPhoques::Set<uint64_t> m_repaired{};
+    std::chrono::steady_clock::time_point m_readySince{};
+    std::chrono::steady_clock::time_point m_nextSnapshot{};
+    uint16_t m_applied{};
+    uint16_t m_unsafe{};
+    bool m_hello{};
+    entt::scoped_connection m_syncConnection;
     entt::scoped_connection m_joinedConnection;
     entt::scoped_connection m_updateConnection;
     entt::scoped_connection m_disconnectedConnection;

@@ -19,7 +19,9 @@
 
 #include <Events/EventDispatcher.h>
 
+#include <Messages/NotifyQuestSync.h>
 #include <Messages/RequestQuestUpdate.h>
+#include <Utils.h>
 #include <Messages/NotifyQuestUpdate.h>
 
 static TESQuest* FindQuestByNameId(const String& name)
@@ -32,12 +34,15 @@ static TESQuest* FindQuestByNameId(const String& name)
 
 using HeldStages = QuestService::HeldStages;
 
-static void ReleaseStagesForWaitingPhases(TESQuest* apQuest, HeldStages& aHeld) noexcept;
+static bool IsCheckedByPlayingScene(TESQuest* apQuest, uint16_t aStage) noexcept;
+static void ApplyHeldStages(TESQuest* apQuest, HeldStages& aHeld, size_t aCount) noexcept;
+static void ReleaseStagesForWaitingPhases(TESQuest* apQuest, HeldStages& aHeld, bool aSingle = false) noexcept;
 static void ReleaseUncheckedStages(TESQuest* apQuest, HeldStages& aHeld) noexcept;
 
 QuestService::QuestService(World& aWorld, entt::dispatcher& aDispatcher)
     : m_world(aWorld)
 {
+    m_syncConnection = aDispatcher.sink<NotifyQuestSync>().connect<&QuestService::OnSync>(this);
     m_joinedConnection = aDispatcher.sink<ConnectedEvent>().connect<&QuestService::OnConnected>(this);
     m_updateConnection = aDispatcher.sink<UpdateEvent>().connect<&QuestService::OnUpdate>(this);
     m_disconnectedConnection = aDispatcher.sink<DisconnectedEvent>().connect<&QuestService::OnDisconnected>(this);
@@ -53,6 +58,7 @@ QuestService::QuestService(World& aWorld, entt::dispatcher& aDispatcher)
     // stages. OnUpdate explains why they can't trigger the release of held stages.
 
     auto* pEventList = EventDispatcherManager::Get();
+    pEventList->loadGameEvent.RegisterSink(this);
     pEventList->questStartStopEvent.RegisterSink(this);
     pEventList->questStageEvent.RegisterSink(this);
     pEventList->questStageItemDoneEvent.RegisterSink(this);
@@ -64,20 +70,27 @@ QuestService::QuestService(World& aWorld, entt::dispatcher& aDispatcher)
 
 void QuestService::OnConnected(const ConnectedEvent&) noexcept
 {
-    // TODO: this should be followed with whatever the quest leader selected
-    /*
-    // deselect any active quests
-    auto* pPlayer = PlayerCharacter::Get();
-    for (auto& objective : pPlayer->objectives)
+    m_shared = m_world.GetServerSettings().SharedQuests;
+    if (!m_shared)
     {
-        if (auto* pQuest = objective.instance->quest)
-            pQuest->SetActive(false);
+        m_heldStages.clear();
+        m_observed.clear();
+        m_stopped.clear();
+        m_warned.clear();
+        m_repaired.clear();
     }
-    */
+}
+
+static bool Finished(TESQuest* apQuest) noexcept
+{
+    return (apQuest->flags & (TESQuest::Completed | TESQuest::Failed)) != 0;
 }
 
 void QuestService::OnUpdate(const UpdateEvent&) noexcept
 {
+    if (m_shared && !UpdateShared())
+        return;
+
     if (m_heldStages.empty())
         return;
 
@@ -92,20 +105,61 @@ void QuestService::OnUpdate(const UpdateEvent&) noexcept
         TESQuest* pQuest = Cast<TESQuest>(TESForm::GetById(questFormId));
         if (HeldStages* pHeld = GetHeldStages(questFormId, pQuest))
         {
-            ReleaseStagesForWaitingPhases(pQuest, *pHeld);
-            ReleaseUncheckedStages(pQuest, *pHeld);
+            if (!m_shared)
+            {
+                ReleaseStagesForWaitingPhases(pQuest, *pHeld);
+                ReleaseUncheckedStages(pQuest, *pHeld);
+                continue;
+            }
+
+            if (!pHeld->PendingItems.empty())
+                continue;
+            if (pHeld->Stages.empty())
+            {
+                if (pHeld->StopAfter && !(pQuest->flags & TESQuest::StageWait))
+                {
+                    ScopedQuestOverride guard;
+                    StopQuest(questFormId);
+                    m_stopped.insert(questFormId);
+                    m_heldStages.erase(questFormId);
+                }
+                continue;
+            }
+
+            const uint16_t stage = pHeld->Stages.front();
+            if (pHeld->Detached)
+            {
+                // Same loaded game, still going forward: these are live events we actually
+                // observed, not unknown historical stages from a snapshot.
+                if (Busy(pQuest))
+                    continue;
+                if (stage <= pQuest->currentStage)
+                {
+                    spdlog::warn("[QuestSync] manual review quest={:X} held stage={} unsafe after reconnect", questFormId, stage);
+                    Utils::ShowHudMessage("Quest sync: interrupted quest needs review. See the client log.");
+                    m_heldStages.erase(questFormId);
+                    continue;
+                }
+            }
+            else if (IsCheckedByPlayingScene(pQuest, stage))
+            {
+                ReleaseStagesForWaitingPhases(pQuest, *pHeld, true);
+                continue;
+            }
+            spdlog::info("[QuestSync] releasing held quest={:X} stage={}", questFormId, stage);
+            ApplyHeldStages(pQuest, *pHeld, 1);
         }
     }
 }
 
 void QuestService::OnDisconnected(const DisconnectedEvent&) noexcept
 {
-    m_heldStages.clear();
+    LeaveSync();
 }
 
 void QuestService::OnPartyLeft(const PartyLeftEvent&) noexcept
 {
-    m_heldStages.clear();
+    LeaveSync();
 }
 
 BSTEventResult QuestService::OnEvent(const TESQuestStartStopEvent* apEvent, const EventDispatcher<TESQuestStartStopEvent>*)
@@ -124,7 +178,7 @@ BSTEventResult QuestService::OnEvent(const TESQuestStartStopEvent* apEvent, cons
         return BSTEventResult::kOk;
     }
 
-    spdlog::info("Quest start/stop event: {:X}", apEvent->formId);
+    spdlog::info("Quest start/stop event: {:X} started={}", apEvent->formId, apEvent->started);
 
     if (TESQuest* pQuest = Cast<TESQuest>(TESForm::GetById(apEvent->formId)))
     {
@@ -147,8 +201,29 @@ BSTEventResult QuestService::OnEvent(const TESQuestStartStopEvent* apEvent, cons
         }
         
         m_world.GetRunner().Queue(
-            [&, formId = pQuest->formID, stageId = pQuest->currentStage, stopped = pQuest->IsStopped(), type = pQuest->type]()
+            [this, formId = pQuest->formID, stageId = pQuest->currentStage, stopped = m_shared ? !apEvent->started : pQuest->IsStopped(),
+             type = pQuest->type, session = m_session.load()]()
             {
+                if (m_shared)
+                {
+                    if (session != m_session || m_loaded || !m_world.GetPartyService().IsInParty())
+                        return;
+                    if (stopped)
+                    {
+                        m_heldStages.erase(formId);
+                        if (!m_stopped.insert(formId).second)
+                            return;
+                    }
+                    else
+                    {
+                        auto* pCurrent = Cast<TESQuest>(TESForm::GetById(formId));
+                        if (!pCurrent || !QuestSync::SendStart(!stopped, !pCurrent->IsStopped(), Finished(pCurrent)) ||
+                            (m_stopped.contains(formId) && (pCurrent->flags & TESQuest::RunOnce)))
+                            return;
+                        m_stopped.erase(formId);
+                        m_observed.erase(formId);
+                    }
+                }
                 GameId Id;
                 auto& modSys = m_world.GetModSystem();
                 if (modSys.GetServerModId(formId, Id))
@@ -169,6 +244,19 @@ BSTEventResult QuestService::OnEvent(const TESQuestStartStopEvent* apEvent, cons
 
 BSTEventResult QuestService::OnEvent(const TESQuestStageEvent* apEvent, const EventDispatcher<TESQuestStageEvent>*)
 {
+    // Keep actual arrival order, including stages applied under the network override.
+    if (m_shared)
+    {
+        m_world.GetRunner().Queue(
+            [this, formId = apEvent->formId, stage = apEvent->stageId, session = m_session.load()]()
+            {
+                if (session != m_session || m_loaded)
+                    return;
+                auto& order = m_observed[formId];
+                if (order.size() < QuestSnapshot::kMaxStages && std::find(order.begin(), order.end(), stage) == order.end())
+                    order.push_back(stage);
+            });
+    }
     if (ScopedQuestOverride::IsOverriden())
         return BSTEventResult::kOk;
 
@@ -203,8 +291,12 @@ BSTEventResult QuestService::OnEvent(const TESQuestStageEvent* apEvent, const Ev
         }
 
         m_world.GetRunner().Queue(
-            [&, formId = apEvent->formId, stageId = apEvent->stageId, type = pQuest->type]()
+            [this, formId = apEvent->formId, stageId = apEvent->stageId, type = pQuest->type,
+             session = m_session.load(), stopped = m_shared && pQuest->IsStopped()]()
             {
+                if (m_shared && (session != m_session || m_loaded || stopped || m_stopped.contains(formId) ||
+                                 m_repaired.contains((uint64_t(formId) << 16) | stageId) || !m_world.GetPartyService().IsInParty()))
+                    return;
                 GameId Id;
                 auto& modSys = m_world.GetModSystem();
                 if (modSys.GetServerModId(formId, Id))
@@ -233,13 +325,8 @@ BSTEventResult QuestService::OnEvent(const TESQuestStageItemDoneEvent* apEvent, 
             if (it == m_heldStages.end())
                 return;
 
-            Vector<uint16_t>& pendingItems = it.value().PendingItems;
-            auto itemIt = std::find(pendingItems.begin(), pendingItems.end(), stage);
-            if (itemIt == pendingItems.end())
-                return;
-
-            pendingItems.erase(itemIt);
-            spdlog::debug("Fragment of applied member quest stage {} for {:X} done, {} left", stage, questFormId, pendingItems.size());
+            if (it.value().Finish(stage))
+                spdlog::debug("Fragment of applied member quest stage {} for {:X} done, {} left", stage, questFormId, it->second.PendingItems.size());
         });
 
     return BSTEventResult::kOk;
@@ -403,9 +490,18 @@ static bool IsCheckedByPlayingScene(TESQuest* apQuest, uint16_t aStage) noexcept
 void QuestService::HoldStage(TESQuest* apQuest, uint16_t aStage) noexcept
 {
     Vector<uint16_t>& stages = m_heldStages[apQuest->formID].Stages;
-    auto it = std::lower_bound(stages.begin(), stages.end(), aStage);
-    if (it == stages.end() || *it != aStage)
-        stages.insert(it, aStage);
+    if (m_shared)
+    {
+        // Reliable delivery preserves observed order. Numeric order is only a fallback for saves.
+        if (std::find(stages.begin(), stages.end(), aStage) == stages.end())
+            stages.push_back(aStage);
+    }
+    else
+    {
+        auto it = std::lower_bound(stages.begin(), stages.end(), aStage);
+        if (it == stages.end() || *it != aStage)
+            stages.insert(it, aStage);
+    }
 
     spdlog::info("Holding member quest stage {} for {:X} until no playing scene of it checks it", aStage, apQuest->formID);
 }
@@ -421,13 +517,13 @@ static void ApplyHeldStages(TESQuest* apQuest, HeldStages& aHeld, size_t aCount)
         // entry reports when its fragment is done.
         const uint16_t cStage = aHeld.Stages[i];
         if (apQuest->ScriptSetStage(cStage))
-            aHeld.PendingItems.insert(aHeld.PendingItems.end(), apQuest->GetStageItemCount(cStage), cStage);
+            aHeld.Track(cStage, apQuest->GetStageItemCount(cStage));
     }
 
     aHeld.Stages.erase(aHeld.Stages.begin(), aHeld.Stages.begin() + aCount);
 }
 
-static void ReleaseStagesForWaitingPhases(TESQuest* apQuest, HeldStages& aHeld) noexcept
+static void ReleaseStagesForWaitingPhases(TESQuest* apQuest, HeldStages& aHeld, bool aSingle) noexcept
 {
     // A phase whose own actions are done and whose completion conditions want a held stage only moves on with it.
     // Release up to the first stage that does it, the leader's scene then carries on at its own pace.
@@ -453,7 +549,9 @@ static void ReleaseStagesForWaitingPhases(TESQuest* apQuest, HeldStages& aHeld) 
         spdlog::info(
             "Releasing held member quest stages for {:X} up to {}, scene {:X} phase {} waits on it", apQuest->formID, *cStageIt, pScene->formID,
             pScene->currentPhaseIndex);
-        ApplyHeldStages(apQuest, aHeld, cStageIt - aHeld.Stages.begin() + 1);
+        ApplyHeldStages(apQuest, aHeld, aSingle ? 1 : cStageIt - aHeld.Stages.begin() + 1);
+        if (aSingle)
+            return;
     }
 }
 
@@ -485,6 +583,9 @@ HeldStages* QuestService::GetHeldStages(uint32_t aQuestFormId, TESQuest* apQuest
         return nullptr;
     }
 
+    if (m_shared && Finished(apQuest))
+        held.Stages.clear();
+
     // Reached by the leader's own scripts in the meantime
     std::erase_if(
         held.Stages,
@@ -497,7 +598,7 @@ HeldStages* QuestService::GetHeldStages(uint32_t aQuestFormId, TESQuest* apQuest
             return true;
         });
 
-    if (held.Stages.empty() && held.PendingItems.empty())
+    if (held.Idle() && !held.StopAfter)
     {
         m_heldStages.erase(it);
         return nullptr;
@@ -517,6 +618,28 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
         return;
     }
 
+    if (m_shared)
+    {
+        if (m_loaded || !m_world.GetPartyService().IsInParty() || !Eligible(pQuest))
+            return;
+        const bool start = aUpdate.Status == NotifyQuestUpdate::Started;
+        const bool history = pQuest->alreadyRun || pQuest->currentStage != 0 || m_stopped.contains(formId);
+        if (aUpdate.Status == NotifyQuestUpdate::StageUpdate && m_stopped.contains(formId))
+            return;
+        if (aUpdate.Status != NotifyQuestUpdate::Stopped &&
+            !QuestSync::AllowLive(start, pQuest->IsStopped(), Finished(pQuest), history, (pQuest->flags & TESQuest::RunOnce) != 0))
+        {
+            spdlog::info("[QuestSync] ignored stale quest={:X} stage={} status={}", formId, aUpdate.Stage, aUpdate.Status);
+            return;
+        }
+        if (start)
+        {
+            m_stopped.erase(formId);
+            m_observed.erase(formId);
+            m_heldStages.erase(formId);
+        }
+    }
+
     if (aUpdate.Status == NotifyQuestUpdate::StageUpdate && pQuest->IsStageReached(aUpdate.Stage))
     {
         spdlog::info("Remote quest {:X} already reached stage {}, current stage: {}", formId, aUpdate.Stage, pQuest->currentStage);
@@ -526,11 +649,23 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
     // A member stage the leader's playing scene checks can push it past its own scripts (a phase ending before its lines
     // and scripts ran), so hold it, and the stages after it, until the scene gets there or reaches it itself.
     const bool cIsLeaderStage = aUpdate.Status == NotifyQuestUpdate::StageUpdate && m_world.GetPartyService().IsLeader();
-    HeldStages* pHeld = cIsLeaderStage || aUpdate.Status == NotifyQuestUpdate::Stopped ? GetHeldStages(formId, pQuest) : nullptr;
-    if (cIsLeaderStage && (pHeld || IsCheckedByPlayingScene(pQuest, aUpdate.Stage)))
+    HeldStages* pHeld = m_shared || cIsLeaderStage || aUpdate.Status == NotifyQuestUpdate::Stopped ? GetHeldStages(formId, pQuest) : nullptr;
+    if ((cIsLeaderStage && (pHeld || IsCheckedByPlayingScene(pQuest, aUpdate.Stage))) ||
+        (m_shared && pHeld && aUpdate.Status == NotifyQuestUpdate::StageUpdate))
     {
         HoldStage(pQuest, aUpdate.Stage);
         return;
+    }
+
+    if (m_shared && aUpdate.Status == NotifyQuestUpdate::Stopped)
+    {
+        m_stopped.insert(formId);
+        if (pHeld)
+        {
+            // Never force the remaining scripts through a scene just because a stop arrived.
+            pHeld->StopAfter = true;
+            return;
+        }
     }
 
     // The member reached the held stages before stopping the quest, and once it's stopped here they're dropped
@@ -555,15 +690,33 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
     {
     case NotifyQuestUpdate::Started:
     {
-        pQuest->ScriptSetStage(aUpdate.Stage);
+        if (m_shared)
+        {
+            // ScriptSetStage(0) is a no-op when currentStage is already zero.
+            bool success = false;
+            pQuest->EnsureQuestStarted(success, false);
+            if (!success && pQuest->IsStopped())
+                break;
+        }
+        if (!m_shared)
+            pQuest->ScriptSetStage(aUpdate.Stage);
+        else if (aUpdate.Stage && pQuest->ScriptSetStage(aUpdate.Stage))
+            m_heldStages[formId].Track(aUpdate.Stage, pQuest->GetStageItemCount(aUpdate.Stage));
         pQuest->SetActive(true);
         bResult = true;
         spdlog::info("Remote quest started: {:X}, stage: {}", formId, aUpdate.Stage);
         break;
     }
     case NotifyQuestUpdate::StageUpdate:
-        pQuest->ScriptSetStage(aUpdate.Stage);
-        bResult = true;
+        bResult = pQuest->ScriptSetStage(aUpdate.Stage) || !m_shared;
+        if (m_shared && bResult)
+        {
+            // In particular don't clear Enabled for a remote stop while the last stage's
+            // Papyrus fragment is still running. Its own Stop() may finish the quest.
+            const uint32_t items = pQuest->GetStageItemCount(aUpdate.Stage);
+            if (items)
+                m_heldStages[formId].Track(aUpdate.Stage, items);
+        }
         spdlog::info("Remote quest updated: {:X}, stage: {}", formId, aUpdate.Stage);
         break;
     case NotifyQuestUpdate::Stopped:
