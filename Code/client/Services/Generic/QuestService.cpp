@@ -52,8 +52,7 @@ QuestService::QuestService(World& aWorld, entt::dispatcher& aDispatcher)
     // Game events:
     // Starts, stops and stages are sent from TESQuestStartStopEvent and TESQuestStageEvent, which fire while the quest
     // changes. Outside a party they only prompt the overlay.
-    // TESQuestStageItemDoneEvent fires once for each of a stage's log entries, after its fragment has run. That's too
-    // late to send on, but it tells when an applied held stage is done.
+    // Stage item events acknowledge individual fragments; not every conditional entry must run.
     // The scene, scene action, phase and dialogue line events are only logged, to follow scenes when debugging held
     // stages. OnUpdate explains why they can't trigger the release of held stages.
 
@@ -86,9 +85,9 @@ static bool Finished(TESQuest* apQuest) noexcept
     return (apQuest->flags & (TESQuest::Completed | TESQuest::Failed)) != 0;
 }
 
-void QuestService::OnUpdate(const UpdateEvent&) noexcept
+void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
 {
-    if (m_shared && !UpdateShared())
+    if (m_shared && !UpdateShared(acEvent.Delta))
         return;
 
     if (m_heldStages.empty())
@@ -113,10 +112,16 @@ void QuestService::OnUpdate(const UpdateEvent&) noexcept
             }
 
             if (!pHeld->PendingItems.empty())
-                continue;
+            {
+                const uint16_t waiting = pHeld->PendingItems.front();
+                if (!pHeld->ExpireFragments(m_frameSeconds))
+                    continue;
+                spdlog::warn("[QuestSync] fragment timeout quest={:X} stage={} stop={} after 5s; continuing",
+                             questFormId, waiting, pHeld->StopAfter);
+            }
             if (pHeld->Stages.empty())
             {
-                if (pHeld->StopAfter && !(pQuest->flags & TESQuest::StageWait))
+                if (pHeld->StopAfter)
                 {
                     ScopedQuestOverride guard;
                     StopQuest(questFormId);
@@ -131,8 +136,6 @@ void QuestService::OnUpdate(const UpdateEvent&) noexcept
             {
                 // Same loaded game, still going forward: these are live events we actually
                 // observed, not unknown historical stages from a snapshot.
-                if (Busy(pQuest))
-                    continue;
                 if (stage <= pQuest->currentStage)
                 {
                     spdlog::warn("[QuestSync] manual review quest={:X} held stage={} unsafe after reconnect", questFormId, stage);
@@ -141,11 +144,17 @@ void QuestService::OnUpdate(const UpdateEvent&) noexcept
                     continue;
                 }
             }
-            else if (IsCheckedByPlayingScene(pQuest, stage))
+            if (IsCheckedByPlayingScene(pQuest, stage))
             {
-                ReleaseStagesForWaitingPhases(pQuest, *pHeld, true);
-                continue;
+                if (pHeld->WaitForScene(m_frameSeconds))
+                {
+                    ReleaseStagesForWaitingPhases(pQuest, *pHeld, true);
+                    continue;
+                }
+                // Live relay only. A looping scene cannot permanently block all future updates.
+                spdlog::warn("[QuestSync] live scene timeout quest={:X} stage={} after 120s", questFormId, stage);
             }
+            pHeld->SceneSeconds = 0.;
             spdlog::info("[QuestSync] releasing held quest={:X} stage={}", questFormId, stage);
             ApplyHeldStages(pQuest, *pHeld, 1);
         }

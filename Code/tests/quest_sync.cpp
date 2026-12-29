@@ -109,3 +109,29 @@ TEST_CASE("TG06 stop waits for every log entry, even over a transport reset", "[
     REQUIRE(held.StopAfter);
     REQUIRE_FALSE(held.Finish(200));
 }
+
+TEST_CASE("Conditional items and looping scenes cannot freeze live updates", "[quest]")
+{
+    LiveQueue held;
+    held.Track(200, 2);
+    REQUIRE(held.Finish(200));
+    REQUIRE_FALSE(held.ExpireFragments(4.75));
+    held.StopAfter = true;
+    REQUIRE_FALSE(held.ExpireFragments(0)); // loading
+    REQUIRE_FALSE(held.Finish(210));
+    REQUIRE(held.ExpireFragments(.25));
+    REQUIRE(held.Idle());
+    REQUIRE(held.StopAfter);
+    REQUIRE_FALSE(held.Finish(200));
+
+    held.StopAfter = false;
+    held.Track(210, 1);
+    REQUIRE_FALSE(held.Finish(200)); // late after timeout
+    REQUIRE_FALSE(held.ExpireFragments(1));
+    REQUIRE(held.Finish(210));
+    REQUIRE(held.Idle());
+    REQUIRE(held.WaitForScene(119));
+    REQUIRE_FALSE(held.WaitForScene(1));
+    held.Track(220, 0);
+    REQUIRE(held.WaitForScene(1));
+}

@@ -95,7 +95,7 @@ void QuestService::OnSync(const NotifyQuestSync& acMessage) noexcept
         m_view.Receive(data);
 }
 
-bool QuestService::UpdateShared() noexcept
+bool QuestService::UpdateShared(double aDelta) noexcept
 {
     if (m_loaded.exchange(false))
     {
@@ -132,6 +132,9 @@ bool QuestService::UpdateShared() noexcept
         return false;
     }
 
+    // World::Update supplies wall seconds per frame. Exclude paused menus, and
+    // cap the first frame after a stall (e.g. loading without any frame ticks).
+    m_frameSeconds = pUI->numPausesGame ? 0. : std::clamp(aDelta, 0., 0.25);
     const auto now = Clock::now();
     if (m_readySince == Clock::time_point{})
         m_readySince = now;

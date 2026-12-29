@@ -85,9 +85,31 @@ struct LiveQueue
     TiltedPhoques::Vector<uint16_t> PendingItems{};
     bool StopAfter{};
     bool Detached{};
+    double FragmentSeconds{};
+    double SceneSeconds{};
+
+    // Count active game frames, not wall time spent loading or disconnected.
+    // The item list is an upper bound: conditional entries may never report.
+    bool ExpireFragments(double aSeconds) noexcept
+    {
+        if (PendingItems.empty())
+            return false;
+        FragmentSeconds += aSeconds;
+        if (FragmentSeconds < 5.)
+            return false;
+        PendingItems.clear();
+        return true;
+    }
+
+    bool WaitForScene(double aSeconds) noexcept
+    {
+        SceneSeconds += aSeconds;
+        return SceneSeconds < 120.;
+    }
 
     void Track(uint16_t aStage, uint32_t aItems) noexcept
     {
+        SceneSeconds = FragmentSeconds = 0.;
         PendingItems.insert(PendingItems.end(), aItems, aStage);
     }
 

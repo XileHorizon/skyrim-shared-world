@@ -59,7 +59,7 @@ private:
     BSTEventResult OnEvent(const TESLoadGameEvent*, const EventDispatcher<TESLoadGameEvent>*) override;
     void OnSync(const NotifyQuestSync&) noexcept;
     void LeaveSync() noexcept;
-    bool UpdateShared() noexcept;
+    bool UpdateShared(double aDelta) noexcept;
     void Publish() noexcept;
     void CatchUp() noexcept;
     bool Eligible(TESQuest*) const noexcept;
@@ -102,6 +102,7 @@ private:
     std::chrono::steady_clock::time_point m_nextSnapshot{};
     uint16_t m_applied{};
     uint16_t m_unsafe{};
+    double m_frameSeconds{};
     bool m_hello{};
     entt::scoped_connection m_syncConnection;
     entt::scoped_connection m_joinedConnection;
