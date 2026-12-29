@@ -24,10 +24,21 @@ CalendarService::CalendarService(World& aWorld, entt::dispatcher& aDispatcher, T
     m_timeUpdateConnection = aDispatcher.sink<ServerTimeSettings>().connect<&CalendarService::OnTimeUpdate>(this);
     m_updateConnection = aDispatcher.sink<UpdateEvent>().connect<&CalendarService::HandleUpdate>(this);
     m_disconnectedConnection = aDispatcher.sink<DisconnectedEvent>().connect<&CalendarService::OnDisconnected>(this);
+    EventDispatcherManager::Get()->loadGameEvent.RegisterSink(this);
+}
+
+BSTEventResult CalendarService::OnEvent(const TESLoadGameEvent*, const EventDispatcher<TESLoadGameEvent>*)
+{
+    m_loaded = true;
+    return BSTEventResult::kOk;
 }
 
 void CalendarService::OnTimeUpdate(const ServerTimeSettings& acMessage) noexcept
 {
+    // First server time on connect, not subsequent /settime or party resyncs.
+    if (!s_gameClockLocked)
+        m_daysClock.Reset();
+
     // disable the game clock
     ToggleGameClock(false);
     m_onlineTime.m_timeModel.TimeScale = acMessage.timeModel.TimeScale;
@@ -49,6 +60,7 @@ void CalendarService::OnTimeUpdate(const ServerTimeSettings& acMessage) noexcept
 
 void CalendarService::OnDisconnected(const DisconnectedEvent&) noexcept
 {
+    m_daysClock.Reset();
     // signal a time transition
     m_fadeTimer = 0.f;
     ToggleGameClock(true);
@@ -88,24 +100,15 @@ void CalendarService::HandleUpdate(const UpdateEvent& aEvent) noexcept
         const auto updateDelta = static_cast<float>(aEvent.Delta);
         auto* pGameTime = TimeData::Get();
 
-        if (!m_lastTick)
-            m_lastTick = m_world.GetTick();
+        if (m_loaded.exchange(false))
+            m_daysClock.Reset();
 
-        const auto now = m_world.GetTick();
-
-        // we got disconnected or the client got ahead of us
-        if (now < m_lastTick)
-            return;
-
-        const auto delta = now - m_lastTick;
-        m_lastTick = now;
-
+        const uint64_t delta = m_daysClock.Advance(m_world.GetTick(), m_onlineTime.m_timeModel.TimeScale, pGameTime->GameDaysPassed->f);
         m_onlineTime.Update(delta);
         pGameTime->TimeScale->f = m_onlineTime.m_timeModel.TimeScale;
         pGameTime->GameDay->f = m_onlineTime.m_timeModel.Day;
         pGameTime->GameMonth->f = m_onlineTime.m_timeModel.Month;
         pGameTime->GameYear->f = m_onlineTime.m_timeModel.Year;
-        pGameTime->GameDaysPassed->f += m_onlineTime.GetDeltaTime(delta) * (1.f / 24.f);
 
         // time transition in
         if (m_fadeTimer < kTransitionSpeed)

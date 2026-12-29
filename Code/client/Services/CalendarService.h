@@ -3,6 +3,9 @@
 #include <DateTime.h>
 #include <Events/EventDispatcher.h>
 #include <Games/Events.h>
+#include <Systems/GameDaysClock.h>
+
+#include <atomic>
 
 struct ServerTimeSettings;
 struct DisconnectedEvent;
@@ -13,7 +16,7 @@ struct TransportService;
 /**
  * @brief Handles time sync.
  */
-class CalendarService final : public BSTEventSink<TESActivateEvent>
+class CalendarService final : public BSTEventSink<TESLoadGameEvent>
 {
 public:
     CalendarService(World&, entt::dispatcher&, TransportService&);
@@ -21,6 +24,7 @@ public:
     static bool AllowGameTick() noexcept;
 
 private:
+    BSTEventResult OnEvent(const TESLoadGameEvent*, const EventDispatcher<TESLoadGameEvent>*) override;
     void OnTimeUpdate(const ServerTimeSettings&) noexcept;
     void HandleUpdate(const UpdateEvent&) noexcept;
     void OnDisconnected(const DisconnectedEvent&) noexcept;
@@ -37,8 +41,8 @@ private:
     float m_fadeTimer = 0.f;
     static bool s_gameClockLocked;
 
-    uint64_t m_lastTick = 0;
-    uint64_t m_lastLogTick = 0;
+    GameDaysClock m_daysClock;
+    std::atomic_bool m_loaded{};
     World& m_world;
     TransportService& m_transport;
 };
