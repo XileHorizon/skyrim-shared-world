@@ -82,6 +82,16 @@ bool ToKey(const ModsComponent& acMods, const GameId& acId, WorldMemoryState::Ke
 }
 } // namespace
 
+bool WorldMemoryService::HasOwner() noexcept
+{
+    return !sWorldOwner.empty();
+}
+
+bool WorldMemoryService::IsOwner(Player* apPlayer) noexcept
+{
+    return HasOwner() && apPlayer && apPlayer->GetUsername() == sWorldOwner.c_str();
+}
+
 WorldMemoryService::WorldMemoryService(World& aWorld, entt::dispatcher& aDispatcher) noexcept
     : m_world(aWorld)
     , m_requestConnection(aDispatcher.sink<PacketEvent<WorldMemoryRequest>>().connect<&WorldMemoryService::OnRequest>(this))
@@ -117,7 +127,7 @@ void WorldMemoryService::OnRequest(const PacketEvent<WorldMemoryRequest>& acPack
 
     Player* pPlayer = acPacket.pPlayer;
     const auto& cMessage = acPacket.Packet;
-    const bool cIsOwner = pPlayer->GetUsername() == sWorldOwner.c_str();
+    const bool cIsOwner = IsOwner(pPlayer);
     using Type = WorldMemoryRequest::Type;
 
     if (cMessage.Kind == Type::Hello)

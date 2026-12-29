@@ -1,4 +1,6 @@
 #include <Services/PartyService.h>
+#include <Services/WorldMemoryService.h>
+#include <Services/QuestService.h>
 #include <Components.h>
 #include <GameServer.h>
 
@@ -138,6 +140,9 @@ void PartyService::OnPartyChangeLeader(const PacketEvent<PartyChangeLeaderReques
 {
     auto& message = acPacket.Packet;
     Player* const player = acPacket.pPlayer;
+    if (QuestService::Enabled() && WorldMemoryService::IsOwner(player))
+        return;
+
     Player* const pNewLeader = m_world.GetPlayerManager().GetById(message.PartyMemberPlayerId);
 
     spdlog::debug("[PartyService]: Received request to change party leader to {}", message.PartyMemberPlayerId);
@@ -405,7 +410,7 @@ void PartyService::BroadcastPlayerList(Player* apPlayer) const noexcept
     }
 }
 
-void PartyService::BroadcastPartyInfo(uint32_t aPartyId) const noexcept
+void PartyService::BroadcastPartyInfo(uint32_t aPartyId) noexcept
 {
     auto itor = m_parties.find(aPartyId);
     if (itor == std::end(m_parties))
@@ -427,10 +432,15 @@ void PartyService::BroadcastPartyInfo(uint32_t aPartyId) const noexcept
         message.IsLeader = pPlayer->GetId() == party.LeaderPlayerId;
         pPlayer->Send(message);
     }
+    m_world.GetQuestService().Reset(party);
 }
 
 void PartyService::SendPartyJoinedEvent(Party& aParty, Player* aPlayer) noexcept
 {
+    // Every path, including auto-join on creation and reconnect, comes through here before party info.
+    if (QuestService::Enabled() && WorldMemoryService::IsOwner(aPlayer))
+        aParty.LeaderPlayerId = aPlayer->GetId();
+
     NotifyPartyJoined joinedMessage;
     joinedMessage.LeaderPlayerId = aParty.LeaderPlayerId;
     joinedMessage.IsLeader = aParty.LeaderPlayerId == aPlayer->GetId();

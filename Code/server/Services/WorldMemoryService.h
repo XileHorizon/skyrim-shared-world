@@ -26,6 +26,9 @@ struct WorldMemoryService
 
     TP_NOCOPYMOVE(WorldMemoryService);
 
+    static bool HasOwner() noexcept;
+    static bool IsOwner(Player* apPlayer) noexcept;
+
 private:
     void OnRequest(const PacketEvent<WorldMemoryRequest>& acPacket) noexcept;
     void OnPlayerLeave(const PlayerLeaveEvent& acEvent) noexcept;

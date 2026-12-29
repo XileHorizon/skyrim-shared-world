@@ -1285,7 +1285,7 @@ TEST_CASE("Never consume a partial or oversized quest snapshot", "[quest][encodi
     REQUIRE(result.Quests.empty());
 
     writer.Reset();
-    writer.WriteBits(3, 8);
+    writer.WriteBits(static_cast<uint8_t>(QuestSnapshot::Type::Snapshot), 8);
     writer.WriteBits(10, 32);
     writer.WriteBits(0, 32);
     writer.WriteBits(QuestSnapshot::kMaxQuests + 1, 16);

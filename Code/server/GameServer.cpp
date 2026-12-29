@@ -1,4 +1,5 @@
 ﻿#include <Components.h>
+#include <Services/QuestService.h>
 #include <GameServer.h>
 #include <Packet.hpp>
 
@@ -152,6 +153,8 @@ ServerSettings GetSettings()
     settings.PvpEnabled = bEnablePvp;
     settings.SyncPlayerHomes = bSyncPlayerHomes;
     settings.SharedHouses = bSharedHouses;
+    settings.SharedQuests = QuestService::Enabled();
+    settings.SyncMiscQuests = QuestService::SyncMisc();
     settings.DeathSystemEnabled = bEnableDeathSystem;
     settings.SyncPlayerCalendar = bSyncPlayerCalendar;
     settings.AutoPartyJoin = bAutoPartyJoin;

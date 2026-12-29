@@ -26,7 +26,8 @@ struct QuestSnapshot
     {
         Invalid,
         Hello,    // client loaded a save
-        Reset,    // server invalidates previous snapshots and asks the owner to publish
+        Reset,    // server invalidates previous snapshots
+        Publish,  // reset and ask the owner to publish
         Snapshot, // complete replacement, never a merge
         Report    // guest repair summary
     };
