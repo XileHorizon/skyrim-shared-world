@@ -164,3 +164,52 @@ TEST_CASE("World memory: file round trip and damaged files", "[worldmemory]")
     REQUIRE(State{}.FromText(windows));
     REQUIRE_FALSE(State{}.FromText(""));
 }
+
+TEST_CASE("Pending clocks freeze reports and jumps restart confirmation", "[worldmemory]")
+{
+    State state = Started(10);
+    state.OwnerClock(16, false);
+    REQUIRE(state.RecordDeath(kBraith, "Test"));
+    state.OwnerClock(20, false);
+    state.OwnerLeft();
+    REQUIRE(state.OwnerClock(12, true) == Result::kUnconfirmed);
+    REQUIRE(state.IsPaused());
+    REQUIRE_FALSE(state.RecordDeath(kLucia, ""));
+    REQUIRE(state.OwnerClock(18, false) == Result::kUnconfirmed);
+    REQUIRE(state.OwnerClock(17, false) == Result::kUnconfirmed);
+    REQUIRE(state.OwnerClock(17, false, 0.1) == Result::kUnconfirmed);
+    REQUIRE(state.OwnerClock(17, false, 30) == Result::kUnconfirmed);
+    REQUIRE(state.OwnerClock(17, false, 3, false) == Result::kRolledBack);
+    REQUIRE(state.IsPaused());
+    REQUIRE(state.IsDead(kBraith));
+    REQUIRE(state.OwnerClock(17, false) == Result::kRolledBack);
+    REQUIRE(state.IsDead(kBraith));
+    REQUIRE(state.RecordDeath(kLucia, ""));
+    REQUIRE(State{}.FromText(state.ToText()));
+}
+
+TEST_CASE("Memory validates character binding and complete plugin records", "[worldmemory]")
+{
+    State state = Started(10);
+    REQUIRE_FALSE(state.Bind(0));
+    REQUIRE(state.Bind(123));
+    State loaded;
+    REQUIRE(loaded.FromText(state.ToText()));
+    REQUIRE_FALSE(loaded.Bind(124));
+    REQUIRE(loaded.Bind(123));
+    REQUIRE_FALSE(loaded.CanRestore(Started(10)));
+    REQUIRE(loaded.CanRestore(state));
+    REQUIRE_FALSE(State::ValidKey({"light.esp", 4096}, true));
+    REQUIRE_FALSE(State::ValidKey({"light.esl", 4096}));
+    REQUIRE(State::ValidKey({"light.esp", 4095}, true));
+    REQUIRE(State::Canonical("Test.ESM") == "test.esm");
+    REQUIRE_FALSE(loaded.FromText(State{}.ToText()));
+    REQUIRE_FALSE(loaded.FromText(state.ToText() + "junk"));
+    for (const char* clock : {"-1 20 10", "10 20 10 x", "10 20 9", "10 20 21", "10 9 10", "10 nan 10"})
+        REQUIRE_FALSE(loaded.FromText(std::string("worldmemory 1\nclock ") + clock + "\nend 0\n"));
+    for (const char* row : {"17oops|skyrim.esm|42", "17|skyrim.esm|42zzz", "17|skyrim.esm|0", "17|skyrim.esm|1000000",
+                            "21|skyrim.esm|42", "9|skyrim.esm|42", "17|bad|42", "17|skyrim.esm|14"})
+        REQUIRE_FALSE(loaded.FromText(std::string("worldmemory 1\nclock 10 20 10\ndead|") + row + "|x\nend 1\n"));
+    REQUIRE_FALSE(loaded.FromText("worldmemory 1\nclock 10 20 10\ndead|17|test.esm|42|x\nundone|17|Test.ESM|42|x\nend 2\n"));
+    REQUIRE(loaded.ToText() == state.ToText());
+}

@@ -1,12 +1,14 @@
 #include "WorldMemoryState.h"
 
 #include <cmath>
+#include <algorithm>
+#include <charconv>
 #include <iomanip>
 #include <limits>
 #include <locale>
 #include <sstream>
 
-WorldMemoryState::ClockResult WorldMemoryState::OwnerClock(const double aDays, const bool aNewSession)
+WorldMemoryState::ClockResult WorldMemoryState::OwnerClock(const double aDays, const bool aNewSession, const double aElapsedSeconds, const bool aCommit)
 {
     if (!std::isfinite(aDays) || aDays < 0.0)
         return m_paused ? ClockResult::kRefused : ClockResult::kNormal;
@@ -25,28 +27,34 @@ WorldMemoryState::ClockResult WorldMemoryState::OwnerClock(const double aDays, c
         m_paused = true;
         return ClockResult::kRefused;
     }
-    m_paused = false;
-
     if (aDays < m_clock - kMargin)
     {
         // The game's clock can read oddly for a moment while a save loads: believe it when it says so twice.
-        if (m_low < 0.0 || aDays < m_low - kMargin)
+        m_paused = true;
+        // Permit faster-than-default timescales, never a wait, loading jump or stale sample.
+        if (aNewSession || m_low < 0.0 || aElapsedSeconds < 1 || aElapsedSeconds > 12 ||
+            aDays < m_low || aDays - m_low > (60 * aElapsedSeconds + 6) / 86400)
         {
-            m_low = aDays;
+            m_low = std::max(m_first, aDays);
             return ClockResult::kUnconfirmed;
         }
+        // The server verifies a durable backup between preview and commit.
+        if (!aCommit)
+            return ClockResult::kRolledBack;
+        m_paused = false;
         RollBackTo(m_low);
-        m_clock = aDays;
+        m_clock = std::max(m_first, aDays);
         m_sessionStart = m_low;
         m_low = -1.0;
         return ClockResult::kRolledBack;
     }
 
     m_low = -1.0;
-    if (aNewSession)
-        m_sessionStart = aDays;
+    if (aNewSession || m_paused)
+        m_sessionStart = std::max(m_first, aDays);
+    m_paused = false;
     if (aDays > m_clock)
-        m_clock = aDays;
+        m_clock = std::max(m_first, aDays);
     return ClockResult::kNormal;
 }
 
@@ -59,17 +67,54 @@ void WorldMemoryState::OwnerLeft()
 
 double WorldMemoryState::Stamp() const noexcept
 {
-    if (m_low >= 0.0)
-        return m_low;
     // While the owner is away their clock stands still, and they usually come back a little before it: the last
     // minutes they didn't save. That must not undo what others did meanwhile, so it counts as done when their last
     // session began. Only an owner save from before that session undoes it.
     return m_ownerOnline ? m_clock : m_sessionStart;
 }
 
+std::string WorldMemoryState::Canonical(std::string aPlugin)
+{
+    for (char& c : aPlugin)
+        if (c >= 'A' && c <= 'Z')
+            c += 'a' - 'A';
+    return aPlugin;
+}
+
+bool WorldMemoryState::ValidKey(const Key& acKey, bool aLite)
+{
+    const auto& [name, id] = acKey;
+    return name.size() > 4 && name.size() <= 255 && name == Canonical(name) &&
+           (name.ends_with(".esm") || name.ends_with(".esp") || name.ends_with(".esl")) &&
+           name.find_first_of("|/\\:") == std::string::npos &&
+           std::none_of(name.begin(), name.end(), [](unsigned char c) { return c < 32; }) &&
+           id && id <= ((aLite || name.ends_with(".esl")) ? 0xfffu : 0xffffffu) &&
+           !(name == "skyrim.esm" && (id == 0x14 || id == 7));
+}
+
+bool WorldMemoryState::Bind(uint64_t aIdentity) noexcept
+{
+    if (!aIdentity || (m_identity && m_identity != aIdentity))
+        return false;
+    m_identity = aIdentity;
+    return true;
+}
+
+bool WorldMemoryState::CanRestore(const WorldMemoryState& acOther) const noexcept
+{
+    if (!HasClock() || !acOther.HasClock() || m_identity != acOther.m_identity || m_first != acOther.m_first)
+        return false;
+    size_t count = m_records.size();
+    for (const auto& [key, record] : acOther.m_records)
+        if (!m_records.contains(key) && ++count > kMaxRecords)
+            return false;
+    return true;
+}
+
 bool WorldMemoryState::RecordDeath(const Key& acKey, const std::string& acName)
 {
-    if (!HasClock() || m_paused || acKey.first.empty() || IsDead(acKey))
+    if (!HasClock() || m_paused || !ValidKey(acKey) || acName.size() > 128 || IsDead(acKey) ||
+        (!m_records.contains(acKey) && m_records.size() >= kMaxRecords))
         return false;
     m_records[acKey] = Record{true, Stamp(), acName};
     return true;
@@ -80,10 +125,8 @@ void WorldMemoryState::RollBackTo(const double aDays)
     for (auto& [key, record] : m_records)
     {
         if (record.Dead && record.Stamp > aDays + kMargin)
-        {
             record.Dead = false;
-            record.Stamp = aDays;
-        }
+        record.Stamp = std::min(record.Stamp, aDays);
     }
 }
 
@@ -139,7 +182,11 @@ std::string WorldMemoryState::ToText() const
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<double>::max_digits10);
-    out << "worldmemory 1\n" << "clock " << m_first << ' ' << m_clock << ' ' << m_sessionStart << '\n';
+    if (m_identity)
+        out << "worldmemory 2 " << m_identity << '\n';
+    else
+        out << "worldmemory 1\n";
+    out << "clock " << m_first << ' ' << m_clock << ' ' << m_sessionStart << '\n';
     // dead or undone | owner's clock | plugin | id in the plugin | name (only there to be read)
     for (const auto& [key, record] : m_records)
     {
@@ -166,15 +213,27 @@ bool WorldMemoryState::FromText(const std::string& acText)
         return true;
     };
 
-    if (!cNext() || line != "worldmemory 1" || !cNext())
-        return false;
-
     WorldMemoryState loaded;
+    if (!cNext())
+        return false;
+    if (line != "worldmemory 1")
+    {
+        if (!line.starts_with("worldmemory 2 "))
+            return false;
+        const char* end = line.data() + line.size();
+        const auto result = std::from_chars(line.data() + 14, end, loaded.m_identity);
+        if (result.ec != std::errc{} || result.ptr != end || !loaded.m_identity)
+            return false;
+    }
+    if (!cNext())
+        return false;
     {
         std::istringstream clock(line);
         clock.imbue(std::locale::classic());
         std::string word;
-        if (!(clock >> word >> loaded.m_first >> loaded.m_clock >> loaded.m_sessionStart) || word != "clock")
+        if (!(clock >> word >> loaded.m_first >> loaded.m_clock >> loaded.m_sessionStart) || word != "clock" || !clock.eof() ||
+            !std::isfinite(loaded.m_first) || !std::isfinite(loaded.m_clock) || !std::isfinite(loaded.m_sessionStart) ||
+            loaded.m_first < 0 || loaded.m_clock > 100000 || loaded.m_sessionStart < loaded.m_first || loaded.m_sessionStart > loaded.m_clock)
             return false;
     }
 
@@ -182,8 +241,9 @@ bool WorldMemoryState::FromText(const std::string& acText)
     {
         if (line.rfind("end ", 0) == 0)
         {
-            if (line != "end " + std::to_string(loaded.m_records.size()))
+            if (line != "end " + std::to_string(loaded.m_records.size()) || in.peek() != EOF)
                 return false;
+            m_identity = loaded.m_identity;
             m_records = std::move(loaded.m_records);
             m_first = loaded.m_first;
             m_clock = loaded.m_clock;
@@ -199,7 +259,9 @@ bool WorldMemoryState::FromText(const std::string& acText)
             parts.push_back(part);
         std::string name;
         std::getline(fields, name);
-        if (parts.size() != 4 || (parts[0] != "dead" && parts[0] != "undone") || parts[2].empty())
+        if (std::count(line.begin(), line.end(), '|') != 4 || name.size() > 128 ||
+            std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 32; }) ||
+            parts.size() != 4 || (parts[0] != "dead" && parts[0] != "undone") || parts[2].empty())
             return false;
 
         Record record;
@@ -208,9 +270,14 @@ bool WorldMemoryState::FromText(const std::string& acText)
         uint32_t id = 0;
         std::istringstream stamp(parts[1]), hex(parts[3]);
         stamp.imbue(std::locale::classic());
-        if (!(stamp >> record.Stamp) || !(hex >> std::hex >> id))
+        if (!(stamp >> record.Stamp) || !stamp.eof() || !std::isfinite(record.Stamp) ||
+            record.Stamp < loaded.m_first || record.Stamp > loaded.m_clock ||
+            parts[3].find_first_not_of("0123456789abcdefABCDEF") != std::string::npos ||
+            !(hex >> std::hex >> id) || !hex.eof())
             return false;
-        loaded.m_records[Key{parts[2], id}] = record;
+        Key key{Canonical(parts[2]), id};
+        if (!ValidKey(key) || loaded.m_records.size() >= kMaxRecords || !loaded.m_records.emplace(key, record).second)
+            return false;
     }
     return false; // cut off
 }

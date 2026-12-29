@@ -30,7 +30,14 @@ struct WorldMemoryState
     static constexpr double kMargin = 1.0 / 1440.0;
 
     // The owner's clock. aNewSession: they just joined.
-    ClockResult OwnerClock(double aDays, bool aNewSession);
+    ClockResult OwnerClock(double aDays, bool aNewSession, double aElapsedSeconds = 3.0, bool aCommit = true);
+    static constexpr size_t kMaxRecords = 16384;
+    static bool ValidKey(const Key& acKey, bool aLite = false);
+    static std::string Canonical(std::string aPlugin);
+    // First enrollment binds the clock to the mapped character appearance, not just a name.
+    bool Bind(uint64_t aIdentity) noexcept;
+    uint64_t Identity() const noexcept { return m_identity; }
+    bool CanRestore(const WorldMemoryState& acOther) const noexcept;
     void OwnerLeft();
 
     // Remembers a death. False if it was known already or memory is off (no owner seen yet, or paused).
@@ -41,7 +48,7 @@ struct WorldMemoryState
     void RestoreFrom(const WorldMemoryState& acOther);
 
     [[nodiscard]] std::vector<Key> Dead() const;
-    // Undone deaths: a game that still has them dead should bring them back.
+    // Undone deaths: a game that still has them dead should warn, never reset them.
     [[nodiscard]] std::vector<Key> Undone() const;
     [[nodiscard]] bool IsDead(const Key& acKey) const;
 
@@ -68,6 +75,7 @@ private:
     double m_clock{-1.0};        // their latest
     double m_sessionStart{-1.0}; // and at the start of their latest session
     double m_low{-1.0};          // an earlier clock waiting to be confirmed
+    uint64_t m_identity{};
     bool m_ownerOnline{};
     bool m_paused{};
 };
