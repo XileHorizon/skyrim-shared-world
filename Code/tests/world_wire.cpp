@@ -1,0 +1,100 @@
+#include <TiltedCore/Stl.hpp>
+#include <TiltedCore/Allocator.hpp>
+#include <TiltedCore/Buffer.hpp>
+#include <TiltedCore/Serialization.hpp>
+#include <catch2/catch.hpp>
+#include <Messages/WorldMemoryRequest.h>
+#include <Messages/NotifyWorldMemory.h>
+#include <Structs/ServerSettings.h>
+
+namespace
+{
+template <class T> void CheckWire(const T& acMessage)
+{
+    Buffer bytes(1 << 20);
+    Buffer::Writer out(&bytes);
+    acMessage.SerializeRaw(out);
+    if (!acMessage.Valid())
+        REQUIRE(out.Size() == 1);
+    for (size_t n = 1; n <= out.Size() + 1; ++n)
+    {
+        Buffer truncated(bytes.GetData(), n);
+        Buffer::Reader in(&truncated);
+        T received = acMessage;
+        received.DeserializeRaw(in);
+        if (n == out.Size() && acMessage.Valid())
+            REQUIRE(received == acMessage);
+        else
+            REQUIRE(received == T{});
+    }
+}
+}
+
+TEST_CASE("World memory packets are atomic, bounded and nonce-bound", "[worldmemory]")
+{
+    NotifyWorldMemory msg;
+    msg.Mode = NotifyWorldMemory::State::Active;
+    msg.Nonce = 7;
+    msg.Dead.emplace_back(0, 42);
+    msg.Undone.emplace_back(3, 0xffffff);
+    msg.Note = "Check";
+    REQUIRE(msg.Valid());
+    CheckWire(msg);
+    msg.Undone.resize(16385);
+    CheckWire(msg);
+    msg.Undone.clear();
+    msg.Mode = NotifyWorldMemory::State::Pending;
+    REQUIRE_FALSE(msg.Valid());
+    msg.Dead.clear();
+    CheckWire(msg);
+    msg.Mode = NotifyWorldMemory::State::Receipt;
+    msg.Note.clear();
+    msg.Ack = GameId(0, 42);
+    CheckWire(msg);
+
+    Buffer bytes(64);
+    Buffer::Writer out(&bytes);
+    out.WriteBits(2, 8);
+    out.WriteBits(7, 32);
+    out.WriteBits(1, 16);
+    out.WriteBits(0, 16);
+    out.WriteBits(42, 24);
+    out.WriteBits(16385, 16);
+    Buffer::Reader in(&bytes);
+    msg.DeserializeRaw(in);
+    REQUIRE(msg == NotifyWorldMemory{});
+
+    WorldMemoryRequest request;
+    request.Kind = WorldMemoryRequest::Type::Hello;
+    request.Nonce = 99;
+    request.Identity = 0x123456789abcdef0ull;
+    request.Clock = 128.75f;
+    CheckWire(request);
+    request.Kind = WorldMemoryRequest::Type::Clock;
+    CheckWire(request);
+    request.Kind = WorldMemoryRequest::Type::Death;
+    request.Clock = 0;
+    request.Identity = 0;
+    request.Epoch = 3;
+    request.Entity = 32768;
+    request.Id = GameId(4, 42);
+    request.Name.assign(128, 'a');
+    CheckWire(request);
+    request.Name.push_back('b');
+    REQUIRE_FALSE(request.Valid());
+    CheckWire(request);
+}
+
+TEST_CASE("World memory is advertised, disabled by default", "[worldmemory]")
+{
+    ServerSettings settings;
+    REQUIRE_FALSE(settings.WorldMemory);
+    settings.WorldMemory = true;
+    Buffer bytes(64);
+    Buffer::Writer out(&bytes);
+    settings.Serialize(out);
+    Buffer::Reader in(&bytes);
+    ServerSettings received;
+    received.Deserialize(in);
+    REQUIRE(received == settings);
+}

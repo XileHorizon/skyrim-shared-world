@@ -22,4 +22,5 @@ struct ServerSettings
     float ReviveWindow{};
     // Hearthfire houses belong to whoever the server says, even if a guest's save claims otherwise.
     bool SharedHouses{};
+    bool WorldMemory{};
 };

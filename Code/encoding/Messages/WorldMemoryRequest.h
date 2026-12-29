@@ -28,9 +28,14 @@ struct WorldMemoryRequest final : ClientMessage
     void SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept override;
     void DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept override;
 
-    bool operator==(const WorldMemoryRequest& acRhs) const noexcept { return GetOpcode() == acRhs.GetOpcode() && Kind == acRhs.Kind && Clock == acRhs.Clock && Id == acRhs.Id && Name == acRhs.Name; }
+    bool operator==(const WorldMemoryRequest& acRhs) const noexcept { return GetOpcode() == acRhs.GetOpcode() && Nonce == acRhs.Nonce && Identity == acRhs.Identity && Entity == acRhs.Entity && Epoch == acRhs.Epoch && Kind == acRhs.Kind && Clock == acRhs.Clock && Id == acRhs.Id && Name == acRhs.Name; }
 
-    Type Kind{Type::Hello};
+    bool Valid() const noexcept;
+    uint32_t Nonce{};
+    uint64_t Identity{};
+    uint32_t Entity{};
+    uint32_t Epoch{};
+    Type Kind{Type::Count};
     float Clock{}; // days passed in this playthrough
     GameId Id{};   // the character's reference
     String Name{};

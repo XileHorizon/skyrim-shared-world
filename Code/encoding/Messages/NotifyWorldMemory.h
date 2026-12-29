@@ -21,8 +21,13 @@ struct NotifyWorldMemory final : ServerMessage
     void SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept override;
     void DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept override;
 
-    bool operator==(const NotifyWorldMemory& acRhs) const noexcept { return GetOpcode() == acRhs.GetOpcode() && Dead == acRhs.Dead && Undone == acRhs.Undone && Note == acRhs.Note; }
+    bool operator==(const NotifyWorldMemory& acRhs) const noexcept { return GetOpcode() == acRhs.GetOpcode() && Mode == acRhs.Mode && Nonce == acRhs.Nonce && Ack == acRhs.Ack && Dead == acRhs.Dead && Undone == acRhs.Undone && Note == acRhs.Note; }
 
+    enum class State : uint8_t { Invalid, Pending, Active, Receipt };
+    bool Valid() const noexcept;
+    State Mode{};
+    uint32_t Nonce{};
+    GameId Ack{};
     Vector<GameId> Dead{};
     Vector<GameId> Undone{};
     String Note{}; // shown to the player if there is one

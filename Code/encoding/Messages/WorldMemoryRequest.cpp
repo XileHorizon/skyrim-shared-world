@@ -1,22 +1,60 @@
 #include <Messages/WorldMemoryRequest.h>
-#include <TiltedCore/Serialization.hpp>
+#include <Messages/WorldWire.h>
+#include <bit>
+#include <cmath>
 
-void WorldMemoryRequest::SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept
+bool WorldMemoryRequest::Valid() const noexcept
 {
-    aWriter.WriteBits(static_cast<uint8_t>(Kind), 8);
-    Serialization::WriteFloat(aWriter, Clock);
-    Id.Serialize(aWriter);
-    Serialization::WriteString(aWriter, Name);
+    if (!Nonce || Name.size() > WorldWire::kMaxText || Name.find('\0') != String::npos)
+        return false;
+    if (Kind == Type::Death)
+        return WorldWire::ValidId(Id) && Epoch && !Identity && Clock == 0;
+    return (Kind == Type::Hello || Kind == Type::Clock) && std::isfinite(Clock) && Clock >= 0 && Clock <= 100000 &&
+           !Epoch && !Entity && Id == GameId{} && Name.empty();
 }
 
-void WorldMemoryRequest::DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept
+void WorldMemoryRequest::SerializeRaw(Buffer::Writer& aWriter) const noexcept
 {
-    ClientMessage::DeserializeRaw(aReader);
+    if (!Valid())
+    {
+        aWriter.WriteBits(static_cast<uint8_t>(Type::Count), 8);
+        return;
+    }
+    aWriter.WriteBits(static_cast<uint8_t>(Kind), 8);
+    aWriter.WriteBits(Nonce, 32);
+    if (Kind == Type::Death)
+    {
+        WorldWire::WriteId(aWriter, Id);
+        aWriter.WriteBits(Entity, 32);
+        aWriter.WriteBits(Epoch, 32);
+        WorldWire::WriteText(aWriter, Name);
+    }
+    else
+    {
+        aWriter.WriteBits(std::bit_cast<uint32_t>(Clock), 32);
+        aWriter.WriteBits(static_cast<uint32_t>(Identity), 32);
+        aWriter.WriteBits(Identity >> 32, 32);
+    }
+}
 
-    uint64_t kind = 0;
-    aReader.ReadBits(kind, 8);
-    Kind = kind < static_cast<uint64_t>(Type::Count) ? static_cast<Type>(kind) : Type::Count;
-    Clock = Serialization::ReadFloat(aReader);
-    Id.Deserialize(aReader);
-    Name = Serialization::ReadString(aReader);
+void WorldMemoryRequest::DeserializeRaw(Buffer::Reader& aReader) noexcept
+{
+    WorldWire::Decoder in{aReader};
+    WorldMemoryRequest parsed;
+    parsed.Kind = static_cast<Type>(in.Bits(8));
+    parsed.Nonce = in.Bits(32);
+    if (parsed.Kind == Type::Death)
+    {
+        parsed.Id = in.Id();
+        parsed.Entity = in.Bits(32);
+        parsed.Epoch = in.Bits(32);
+        in.Good = in.Text(parsed.Name);
+    }
+    else
+    {
+        parsed.Clock = std::bit_cast<float>(in.Bits(32));
+        parsed.Identity = in.Bits(32);
+        parsed.Identity |= static_cast<uint64_t>(in.Bits(32)) << 32;
+    }
+    *this = in.Good && aReader.GetBytePosition() == aReader.GetBuffer()->GetSize() && parsed.Valid() ? parsed : WorldMemoryRequest{};
 }
