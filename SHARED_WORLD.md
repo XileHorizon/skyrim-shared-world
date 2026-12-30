@@ -56,3 +56,16 @@ Loading a matching save is optional. No quest is rewound and no guest history
 is sent back to the owner. Already reached stages are skipped as the owner
 replays them. Newly reached live stages still sync both ways, and safe
 catch-up continues on other quests.
+
+## Checking a shared2 installation
+
+The Windows game executable and **STServerButBetter.dll** must contain
+the same build string: the shared2 version followed by a dash and the
+commit ID (at least 12 hexadecimal digits). Compare the installed **Build**
+in installer status on both machines, not just the registered **Candidate**.
+Do not use shared1, even if its local copy checksums match. Matching strings
+identify a build; they do not authenticate where the files came from.
+
+On a server host, set `WORLD_OWNER` or supply an existing nonempty
+`sWorldOwner` under `[Gameplay]` before selecting shared mode. Keep a known
+stock backup separate from shared builds.
