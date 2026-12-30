@@ -629,9 +629,6 @@ HeldStages* QuestService::GetHeldStages(uint32_t aQuestFormId, TESQuest* apQuest
         return nullptr;
     }
 
-    if (m_shared && Finished(apQuest))
-        held.Stages.clear();
-
     // Reached by the leader's own scripts in the meantime
     std::erase_if(
         held.Stages,

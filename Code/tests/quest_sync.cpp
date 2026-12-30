@@ -40,7 +40,7 @@ TEST_CASE("TG06 finishing through dialogue never turns a stop or stage 60 into a
     REQUIRE(AllowLive(false, false, false, true, true)); // stage 200 while running
     REQUIRE_FALSE(SendStart(false, true, false)); // stop callback before flags change
     REQUIRE_FALSE(SendStart(true, false, false)); // queued start already overtaken by stop
-    REQUIRE_FALSE(AllowLive(false, false, true, true, true)); // completed before stop
+    REQUIRE(AllowLive(false, false, true, true, true)); // completion is not a stop
     REQUIRE_FALSE(AllowLive(false, true, false, true, true)); // late stage 60
     REQUIRE_FALSE(AllowLive(true, true, false, true, true)); // duplicate start 0
     REQUIRE_FALSE(AllowLive(true, true, true, true, true));
@@ -348,4 +348,28 @@ TEST_CASE("Party broadcasts refresh the snapshot but notices are per guest and s
     guest.NewSave();
     REQUIRE(guest.Warned.insert(5).second);
     REQUIRE(guest.Notified.insert(6).second);
+}
+
+TEST_CASE("Cleanup after completion survives pending fragments but never crosses Stop", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 200, true, true, false, {10, 200}};
+    auto guest = owner;
+    LiveQueue queue;
+    queue.Track(200, 1);
+    REQUIRE(Compare(owner, guest, true).Type == Kind::Match);
+    owner.Current = 210;
+    owner.Done.push_back(210);
+    REQUIRE(AllowLive(false, !guest.Running, guest.Completed, true, true));
+    queue.Stages.push_back(210);
+    REQUIRE(Compare(owner, guest, true).Automatic()); // also recoverable from snapshot
+    owner.Running = false;
+    queue.StopAfter = true;
+    REQUIRE(Compare(owner, guest, true).Automatic());
+    REQUIRE(queue.Finish(200));
+    guest.Current = queue.Stages.front();
+    guest.Done.push_back(guest.Current);
+    REQUIRE(FinishRun(owner, guest) == Terminal::Stop);
+    guest.Running = false;
+    REQUIRE_FALSE(AllowLive(false, !guest.Running, guest.Completed, true, true));
+    REQUIRE_FALSE(Compare(owner, guest, true).Automatic());
 }

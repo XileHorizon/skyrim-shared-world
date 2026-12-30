@@ -513,7 +513,8 @@ void QuestService::AdvanceRepair() noexcept
     }
 
     const uint16_t stage = m_job.Remaining.front();
-    if (!Contains(*pOwner, stage) || pQuest->IsStageReached(stage) || !pQuest->IsEnabled() || Finished(pQuest))
+    if (!Contains(*pOwner, stage) || pQuest->IsStageReached(stage) || !pQuest->IsEnabled() || local.Failed ||
+        (local.Completed && !pOwner->Completed))
         return abortRepair("stage not safe to replay");
     bool defined = false;
     for (TESQuest::Stage* pStage : pQuest->stages)

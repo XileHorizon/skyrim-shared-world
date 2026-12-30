@@ -23,7 +23,7 @@ inline bool AllowLive(bool aStart, bool aStopped, bool aFinished, bool aHasHisto
 {
     // A stage is never a restart request. Only a real start can open a new run.
     if (!aStart)
-        return !aStopped && !aFinished;
+        return !aStopped; // Completion may precede cleanup stages and Stop().
     return aStopped && (!aRunOnce || (!aHasHistory && !aFinished));
 }
 
@@ -65,7 +65,8 @@ inline Difference Compare(const QuestProgress& acOwner, const QuestProgress& acL
     diff.NeverStarted = !aHistory && !acLocal.Running && !acLocal.Completed && !acLocal.Failed &&
                         !acLocal.Current && acLocal.Done.empty();
     const bool ownerActive = acOwner.Running && !acOwner.Completed && !acOwner.Failed;
-    const bool localActive = acLocal.Running && !acLocal.Completed && !acLocal.Failed;
+    // An already completed guest can still follow cleanup on the same run.
+    const bool localActive = acLocal.Running && !acLocal.Failed && (!acLocal.Completed || acOwner.Completed);
     if (!ownerActive && !localActive)
     {
         if (diff.NeverStarted)
@@ -95,7 +96,8 @@ inline Difference Compare(const QuestProgress& acOwner, const QuestProgress& acL
         gap |= stage < highest;
     }
 
-    if (conflict || (diff.Missing.empty() && (ownerActive != localActive || acLocal.Current != acOwner.Current)))
+    if (conflict || (diff.Missing.empty() && (acOwner.Running != acLocal.Running ||
+                                            acOwner.Completed != acLocal.Completed || acLocal.Current != acOwner.Current)))
         diff.Type = Kind::Conflict;
     else if (!diff.Missing.empty())
         diff.Type = gap ? Kind::Gap : Kind::Behind;
