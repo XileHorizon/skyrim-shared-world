@@ -694,6 +694,29 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
         if (!Eligible(pQuest))
             return;
         const bool start = aUpdate.Status == NotifyQuestUpdate::Started;
+        auto queued = m_heldStages.find(formId);
+        if (queued != m_heldStages.end() &&
+            queued.value().TakeStopForRestart(start, (pQuest->flags & TESQuest::RunOnce) != 0))
+        {
+            if (m_repairId == formId)
+            {
+                m_job = {};
+                m_repairId = 0;
+            }
+            m_heldStages.erase(formId);
+            m_stopped.insert(formId);
+            // Do not catch the new run up to the old run's terminal snapshot.
+            std::erase_if(m_view.Targets, [&](const QuestProgress& entry) { return entry.Id == aUpdate.Id; });
+            m_view.Cursor = 0;
+            m_confirmation = {};
+            m_list.clear();
+            ScopedQuestOverride guard;
+            if (!pQuest->IsStopped() && (!StopQuest(formId) || !pQuest->IsStopped()))
+            {
+                spdlog::warn("[QuestSync] could not finish prior run quest={:X}; restart skipped", formId);
+                return;
+            }
+        }
         const bool history = pQuest->alreadyRun || pQuest->currentStage != 0 || m_stopped.contains(formId);
         if (aUpdate.Status == NotifyQuestUpdate::StageUpdate && m_stopped.contains(formId))
             return;

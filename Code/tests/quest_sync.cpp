@@ -992,3 +992,35 @@ TEST_CASE("Deferred stages and stop need proof after a reset, not just an open l
     REQUIRE(pause.Stages == Stages{30});
     REQUIRE(pause.StopAfter);
 }
+
+TEST_CASE("Stop Start Stage in one batch ends only the previous repeatable run", "[quest][restart]")
+{
+    for (bool repair : {false, true})
+    {
+        CAPTURE(repair);
+        QuestRelay relay;
+        const GameId id(0, 42);
+        LiveQueue live;
+        live.Track(20, 2);
+        if (repair)
+        {
+            REQUIRE(live.Defer());
+            live.Stages.push_back(30);
+        }
+        REQUIRE(relay.Accept(id, 0, false, true));
+        live.StopAfter = true;
+        REQUIRE_FALSE(live.TakeStopForRestart(false, false));
+        REQUIRE_FALSE(live.TakeStopForRestart(true, true));
+        REQUIRE(relay.Accept(id, 0, true, false));
+        const bool stopped = live.TakeStopForRestart(true, false);
+        REQUIRE(stopped);
+        REQUIRE(live.Idle());
+        REQUIRE_FALSE(live.AfterRepair);
+        REQUIRE_FALSE(live.StopAfter);
+        REQUIRE(AllowLive(true, stopped, true, true, false));
+        REQUIRE(relay.Accept(id, 20, false, false));
+        REQUIRE(AllowLive(false, false, false, true, false));
+        REQUIRE_FALSE(live.Finish(20));
+        REQUIRE_FALSE(live.TakeStopForRestart(true, false));
+    }
+}

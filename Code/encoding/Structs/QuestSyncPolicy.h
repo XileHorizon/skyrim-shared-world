@@ -298,6 +298,16 @@ struct LiveQueue
         return before - Stages.size() - StopAfter;
     }
 
+    // A repeat start orders the previous stop before AllowLive sees the
+    // engine's running flag. No stage or fragment belongs to both runs.
+    bool TakeStopForRestart(bool aStart, bool aRunOnce) noexcept
+    {
+        if (!aStart || aRunOnce || !StopAfter)
+            return false;
+        *this = {};
+        return true;
+    }
+
     bool BlocksRepair() const noexcept { return !PendingItems.empty() || (!AfterRepair && (!Stages.empty() || StopAfter)); }
 
     static bool ShouldDefer(bool aVerifiedView, bool aReceived, bool aRepairing, const Difference& acDiff) noexcept
