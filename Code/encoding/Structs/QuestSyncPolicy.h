@@ -2,6 +2,7 @@
 
 #include <Structs/QuestSnapshot.h>
 #include <algorithm>
+#include <optional>
 
 namespace QuestSync
 {
@@ -31,51 +32,162 @@ inline bool Contains(const QuestProgress& acQuest, uint16_t aStage) noexcept
     return std::find(acQuest.Done.begin(), acQuest.Done.end(), aStage) != acQuest.Done.end();
 }
 
-struct Decision
+using Stages = TiltedPhoques::Vector<uint16_t>;
+
+enum class Kind
 {
-    uint16_t Stage{};
-    const char* Reason{}; // manual review, never call SetStage
-    bool Apply{};
+    Match,
+    Behind,
+    Gap,
+    Conflict,
+    Unplayed
 };
 
-// No inference from gaps in the stage numbers. A snapshot cannot tell us which
-// branch a player chose, or what arbitrary Papyrus code in a log entry will do.
-inline Decision Next(const QuestProgress& acOwner, const QuestProgress& acLocal, bool aRunOnce) noexcept
+struct Difference
 {
-    if (acLocal.Id != acOwner.Id)
-        return {};
+    Kind Type{};
+    Stages Missing{};
+    bool NeverStarted{};
 
-    const auto missing = std::find_if(acOwner.Done.begin(), acOwner.Done.end(),
-                                      [&](uint16_t aStage) { return !Contains(acLocal, aStage); });
-    if (missing == acOwner.Done.end())
+    bool Automatic() const noexcept { return Type == Kind::Behind && !NeverStarted && Missing.size() <= 8; }
+    bool Listed() const noexcept { return Type == Kind::Behind || Type == Kind::Gap || Type == Kind::Conflict; }
+};
+
+// A running quest, no local-only decisions and an entirely forward suffix are
+// evidence of the same run, not proof: engine instance IDs are local to a save.
+// Preserve the owner's event order even if a later fragment sets a lower stage.
+inline Difference Compare(const QuestProgress& acOwner, const QuestProgress& acLocal, bool aHistory) noexcept
+{
+    Difference diff;
+    if (acLocal.Id != acOwner.Id)
+        return diff;
+
+    diff.NeverStarted = !aHistory && !acLocal.Running && !acLocal.Completed && !acLocal.Failed &&
+                        !acLocal.Current && acLocal.Done.empty();
+    const bool ownerActive = acOwner.Running && !acOwner.Completed && !acOwner.Failed;
+    const bool localActive = acLocal.Running && !acLocal.Completed && !acLocal.Failed;
+    if (!ownerActive && !localActive)
     {
-        if ((acOwner.Completed && !acLocal.Completed) || (acOwner.Failed && !acLocal.Failed) ||
-            (!acOwner.Running && acLocal.Running) || (acOwner.Running && !acLocal.Running && !acLocal.Completed))
-            return {acOwner.Current, "different quest status"};
-        return {};
+        if (diff.NeverStarted)
+            diff.Type = Kind::Unplayed;
+        return diff;
     }
 
-    const uint16_t stage = *missing;
-    if (!acLocal.Running || !acOwner.Running || acLocal.Completed || acOwner.Completed || acLocal.Failed || acOwner.Failed)
-        return {stage, "not active on both saves"};
-    if (!aRunOnce)
-        return {stage, "possibly different runs"};
-    if (acLocal.Current >= stage || acLocal.Current > acOwner.Current || stage > acOwner.Current ||
-        !Contains(acLocal, acLocal.Current) || !Contains(acOwner, acOwner.Current))
-        return {stage, "late or inconsistent stage"};
-    if (std::any_of(acLocal.Done.begin(), acLocal.Done.end(), [&](uint16_t aStage) { return !Contains(acOwner, aStage); }) ||
-        std::any_of(missing, acOwner.Done.end(), [&](uint16_t aStage) { return Contains(acLocal, aStage) || aStage < stage; }))
-        return {stage, "different path or out of order"};
-    return {stage, nullptr, true};
+    bool conflict = (!localActive && !diff.NeverStarted) || acOwner.Failed;
+    uint16_t highest = acLocal.Current;
+    for (uint16_t stage : acLocal.Done)
+    {
+        highest = std::max(highest, stage);
+        if (!Contains(acOwner, stage))
+            conflict = true;
+    }
+
+    bool gap = false;
+    for (uint16_t stage : acOwner.Done)
+    {
+        if (Contains(acLocal, stage))
+            continue;
+        diff.Missing.push_back(stage);
+        // ScriptSetStage refuses current == stage even without a Done bit.
+        // Never bypass that check or mistake it for a successful repair.
+        if (stage == acLocal.Current && !diff.NeverStarted)
+            conflict = true;
+        gap |= stage < highest;
+    }
+
+    if (conflict || (diff.Missing.empty() && (ownerActive != localActive || acLocal.Current != acOwner.Current)))
+        diff.Type = Kind::Conflict;
+    else if (!diff.Missing.empty())
+        diff.Type = gap ? Kind::Gap : Kind::Behind;
+    return diff;
 }
 
-// An absent stage must not be confused with one that has no log entries.
-inline Decision CheckStage(Decision aPlan, bool aDefined, uint32_t aItems) noexcept
+// Only an observed, successful new run may inherit a stale Completed bit.
+// Once the bit clears, a subsequent completion is real, even on a repeatable quest.
+inline bool InheritedCompletion(bool aRunOnce, bool aRunning, bool aCompleted, bool aFailed) noexcept
 {
-    if (aPlan.Apply && (!aDefined || aItems))
-        return {aPlan.Stage, aDefined ? "unverified stage fragment" : "stage not defined"};
-    return aPlan;
+    return !aRunOnce && aRunning && aCompleted && !aFailed;
 }
+
+// Never infer completion from a high stage. Only mirror terminal state after
+// playing the entire suffix and verifying the actual done sets on both sides.
+enum class Terminal
+{
+    None,
+    Complete,
+    Stop,
+    Conflict
+};
+
+inline Terminal FinishRun(const QuestProgress& acOwner, const QuestProgress& acLocal) noexcept
+{
+    if (acOwner.Id != acLocal.Id || acOwner.Failed || acLocal.Failed || acOwner.Current != acLocal.Current ||
+        acOwner.Done.size() != acLocal.Done.size())
+        return Terminal::Conflict;
+    for (uint16_t stage : acOwner.Done)
+        if (!Contains(acLocal, stage))
+            return Terminal::Conflict;
+    if ((!acOwner.Completed && acLocal.Completed) || (acOwner.Running && !acLocal.Running))
+        return Terminal::Conflict;
+    if (acOwner.Completed && !acLocal.Completed)
+        return acLocal.Running ? Terminal::Complete : Terminal::Conflict;
+    if (!acOwner.Running && acLocal.Running)
+        return Terminal::Stop;
+    return Terminal::None;
+}
+
+struct Repair
+{
+    QuestProgress Owner{};
+    Stages Remaining{};
+    bool Manual{};
+    bool Start{};
+    bool Single{};
+    double Pause{};
+    double SceneSeconds{};
+    std::optional<uint16_t> Last{};
+    // A live stage or another script overtaking us invalidates the plan.
+    // In particular it must not turn a forward repair into an unconfirmed gap.
+    QuestProgress Before{};
+
+    bool Unchanged(const QuestProgress& acNow) const noexcept
+    {
+        if (!Last)
+            return Before == acNow;
+        if (!Contains(acNow, *Last) || acNow.Done.size() != Before.Done.size() + 1)
+            return false;
+        for (uint16_t stage : Before.Done)
+            if (!Contains(acNow, stage))
+                return false;
+        return acNow.Current == Before.Current || acNow.Current == *Last;
+    }
+
+    bool Ready(double aSeconds, bool aWaiting) noexcept
+    {
+        Pause = std::max(0., Pause - aSeconds);
+        return !aWaiting && Pause == 0.;
+    }
+
+    void Advance() noexcept
+    {
+        Last = Remaining.front();
+        Remaining.erase(Remaining.begin());
+        Pause = .5;
+        SceneSeconds = 0.;
+    }
+
+    // Recheck the original selection against live progress. Never extend a
+    // confirmed selection to include new stages, or replay a stage that vanished.
+    bool ValidFor(const QuestProgress& acOwner, const Difference& acDiff) const noexcept
+    {
+        if (Owner != acOwner || acDiff.Type == Kind::Conflict || acDiff.NeverStarted != Start)
+            return false;
+        for (uint16_t stage : acDiff.Missing)
+            if (!Single && std::find(Remaining.begin(), Remaining.end(), stage) == Remaining.end())
+                return false;
+        return true;
+    }
+};
 
 // A stop can arrive while the terminal stage is still executing on a script thread.
 // Pending work belongs to this game, not to a connection or a party.
@@ -131,19 +243,36 @@ struct View
 {
     uint32_t Epoch{};
     bool Publisher{};
+    bool Received{};
+    size_t Cursor{};
+
+    const QuestProgress* Find(GameId aId) const noexcept
+    {
+        for (const auto& quest : Targets)
+            if (quest.Id == aId)
+                return &quest;
+        return nullptr;
+    }
+
     TiltedPhoques::Vector<QuestProgress> Targets{};
 
     void Reset(uint32_t aEpoch = 0, bool aPublisher = false) noexcept
     {
         Epoch = aEpoch;
         Publisher = aPublisher;
+        Received = false;
+        Cursor = 0;
         Targets.clear();
     }
 
     void Receive(const QuestSnapshot& acData) noexcept
     {
         if (!Publisher && AcceptSnapshot(true, Epoch, acData))
+        {
+            Received = true;
+            Cursor = 0;
             Targets = acData.Quests;
+        }
     }
 };
 } // namespace QuestSync

@@ -76,13 +76,35 @@ void QuestService::OnConnected(const ConnectedEvent&) noexcept
         m_observed.clear();
         m_stopped.clear();
         m_warned.clear();
+        m_notified.clear();
+        m_inherited.clear();
         m_repaired.clear();
     }
 }
 
-static bool Finished(TESQuest* apQuest) noexcept
+bool QuestService::Finished(TESQuest* apQuest) noexcept
 {
-    return (apQuest->flags & (TESQuest::Completed | TESQuest::Failed)) != 0;
+    if (!(apQuest->flags & TESQuest::Completed) || apQuest->IsStopped())
+        m_inherited.erase(apQuest->formID);
+    return (apQuest->flags & TESQuest::Failed) ||
+           ((apQuest->flags & TESQuest::Completed) && !m_inherited.contains(apQuest->formID));
+}
+
+void QuestService::BeginRun(TESQuest* apQuest) noexcept
+{
+    const uint32_t id = apQuest->formID;
+    m_stopped.erase(id);
+    m_observed.erase(id);
+    m_repaired.erase(id);
+    m_warned.erase(id);
+    m_notified.erase(id);
+    m_inherited.erase(id);
+    if (QuestSync::InheritedCompletion(apQuest->flags & TESQuest::RunOnce, !apQuest->IsStopped(),
+                                       apQuest->flags & TESQuest::Completed, apQuest->flags & TESQuest::Failed))
+    {
+        m_inherited.insert(id);
+        spdlog::info("[QuestSync] explicit repeat start quest={:X} inherited Completed", id);
+    }
 }
 
 void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
@@ -90,6 +112,18 @@ void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
     if (m_shared && !UpdateShared(acEvent.Delta))
         return;
 
+    if (m_shared)
+    {
+        Vector<uint32_t> cleared;
+        for (uint32_t aId : m_inherited)
+        {
+            auto* pQuest = Cast<TESQuest>(TESForm::GetById(aId));
+            if (!pQuest || pQuest->IsStopped() || !(pQuest->flags & TESQuest::Completed))
+                cleared.push_back(aId);
+        }
+        for (uint32_t id : cleared)
+            m_inherited.erase(id);
+    }
     if (m_heldStages.empty())
         return;
 
@@ -220,17 +254,21 @@ BSTEventResult QuestService::OnEvent(const TESQuestStartStopEvent* apEvent, cons
                     if (stopped)
                     {
                         m_heldStages.erase(formId);
-                        if (!m_stopped.insert(formId).second)
+                        m_inherited.erase(formId);
+                        if (!m_stopped.insert(formId).second || m_repairId == formId)
                             return;
                     }
                     else
                     {
                         auto* pCurrent = Cast<TESQuest>(TESForm::GetById(formId));
-                        if (!pCurrent || !QuestSync::SendStart(!stopped, !pCurrent->IsStopped(), Finished(pCurrent)) ||
-                            (m_stopped.contains(formId) && (pCurrent->flags & TESQuest::RunOnce)))
+                        if (!pCurrent || m_repairId == formId || pCurrent->IsStopped())
                             return;
-                        m_stopped.erase(formId);
-                        m_observed.erase(formId);
+                        const bool once = (pCurrent->flags & TESQuest::RunOnce) != 0;
+                        if ((m_stopped.contains(formId) && once) || (pCurrent->flags & TESQuest::Failed))
+                            return;
+                        BeginRun(pCurrent);
+                        if (!QuestSync::SendStart(!stopped, !pCurrent->IsStopped(), Finished(pCurrent)))
+                            return;
                     }
                 }
                 GameId Id;
@@ -304,7 +342,7 @@ BSTEventResult QuestService::OnEvent(const TESQuestStageEvent* apEvent, const Ev
              session = m_session.load(), stopped = m_shared && pQuest->IsStopped()]()
             {
                 if (m_shared && (session != m_session || m_loaded || stopped || m_stopped.contains(formId) ||
-                                 m_repaired.contains((uint64_t(formId) << 16) | stageId) || !m_world.GetPartyService().IsInParty()))
+                                 m_repairId == formId || (m_repaired.contains(formId) && m_repaired.find(formId)->second.contains(stageId)) || !m_world.GetPartyService().IsInParty()))
                     return;
                 GameId Id;
                 auto& modSys = m_world.GetModSystem();
@@ -643,8 +681,6 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
         }
         if (start)
         {
-            m_stopped.erase(formId);
-            m_observed.erase(formId);
             m_heldStages.erase(formId);
         }
     }
@@ -704,8 +740,9 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
             // ScriptSetStage(0) is a no-op when currentStage is already zero.
             bool success = false;
             pQuest->EnsureQuestStarted(success, false);
-            if (!success && pQuest->IsStopped())
+            if (pQuest->IsStopped())
                 break;
+            BeginRun(pQuest);
         }
         if (!m_shared)
             pQuest->ScriptSetStage(aUpdate.Stage);

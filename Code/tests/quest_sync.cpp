@@ -1,6 +1,6 @@
 #include <TiltedCore/Stl.hpp>
 #include <TiltedCore/Buffer.hpp>
-#include <Structs/QuestSyncPolicy.h>
+#include <Structs/QuestCommand.h>
 #include <catch2/catch.hpp>
 
 using namespace QuestSync;
@@ -9,15 +9,30 @@ TEST_CASE("CW02A never replays earlier branches or the rubble fragment late", "[
 {
     QuestProgress owner{GameId(0, 0x2D75C), 65, true, false, false, {10, 20, 30, 40, 43, 45, 50, 54, 60, 61, 62, 63, 64, 65}};
     QuestProgress local{owner.Id, 65, true, false, false, {10, 43, 45, 50, 54, 60, 61, 62, 63, 64, 65}};
-    for (uint16_t stage : {20, 30, 40})
-    {
-        const auto plan = Next(owner, local, true);
-        REQUIRE_FALSE(plan.Apply);
-        REQUIRE(plan.Stage == stage);
-        REQUIRE(plan.Reason);
-        local.Done.push_back(stage); // manual review outside the synchronizer
-    }
-    REQUIRE_FALSE(Next(owner, local, true).Reason);
+    const auto diff = Compare(owner, local, true);
+    REQUIRE(diff.Type == Kind::Gap);
+    REQUIRE_FALSE(diff.Automatic());
+    REQUIRE(diff.Missing == Stages{20, 30, 40});
+    const Listing listed{owner, local};
+    Confirmation pending;
+    Stages selection;
+    auto choose = [&](const char* cmd) { return Select(Parse(cmd), listed, {owner, local}, diff, pending, selection); };
+    REQUIRE(choose("!questfix 1 yes") == Choice::Refuse);
+    REQUIRE(choose("!questfix 1 65") == Choice::Refuse);
+    REQUIRE(choose("!questfix 1 35") == Choice::Refuse);
+    REQUIRE(choose("!questfix 1") == Choice::Ask);
+    REQUIRE(selection == diff.Missing);
+    REQUIRE(choose("!questfix 2 yes") == Choice::Refuse);
+    REQUIRE(choose("!questfix 1 30") == Choice::Ask);
+    REQUIRE(selection == Stages{30});
+    REQUIRE(choose("!questfix 1 yes") == Choice::Apply);
+    REQUIRE(selection == Stages{30});
+    REQUIRE(choose("!questfix 1 yes") == Choice::Refuse);
+    local.Done.push_back(30);
+    REQUIRE(choose("!questfix 1 20") == Choice::Refuse); // stale listing
+    REQUIRE(Compare(owner, local, true).Missing == Stages{20, 40});
+    local.Done.insert(local.Done.end(), {20, 40});
+    REQUIRE(Compare(owner, local, true).Type == Kind::Match);
 }
 
 TEST_CASE("TG06 finishing through dialogue never turns a stop or stage 60 into a restart", "[quest]")
@@ -38,27 +53,25 @@ TEST_CASE("Only advance an identical running prefix, in owner order", "[quest]")
 {
     QuestProgress owner{GameId(0, 5), 50, true, false, false, {10, 30, 50}};
     QuestProgress local{owner.Id, 10, true, false, false, {10}};
-    const auto plan = Next(owner, local, true);
-    REQUIRE(plan.Stage == 30); // neither save chose 20
-    REQUIRE(CheckStage(plan, true, 0).Apply);
-    REQUIRE_FALSE(CheckStage(plan, true, 1).Apply);
-    REQUIRE_FALSE(CheckStage(plan, false, 0).Apply);
-    REQUIRE_FALSE(Next(owner, local, false).Apply);
+    auto diff = Compare(owner, local, true);
+    REQUIRE(diff.Automatic());
+    REQUIRE(diff.Missing == Stages{30, 50}); // neither chose 20
     local.Current = 30;
     local.Done.push_back(30);
-    REQUIRE(Next(owner, local, true).Stage == 50);
-    REQUIRE_FALSE(Next(local, owner, true).Apply); // owner behind
+    REQUIRE(Compare(owner, local, true).Missing == Stages{50});
+    REQUIRE(Compare(local, owner, true).Type == Kind::Conflict); // older owner
     local.Done.push_back(20);
-    REQUIRE_FALSE(Next(owner, local, true).Apply); // branch conflict
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict);
     local = owner;
-    REQUIRE_FALSE(Next(owner, local, true).Apply);
-    REQUIRE_FALSE(Next(owner, local, true).Reason);
+    REQUIRE(Compare(owner, local, true).Type == Kind::Match);
     owner.Completed = true;
-    REQUIRE(Next(owner, local, true).Reason);
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict);
     owner.Completed = false;
     owner.Done = {10, 50, 30};
     local = {owner.Id, 10, true, false, false, {10}};
-    REQUIRE_FALSE(Next(owner, local, true).Apply);
+    REQUIRE(Compare(owner, local, true).Missing == Stages{50, 30});
+    local.Current = 30; // IsStageReached but no Done
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict);
 }
 
 TEST_CASE("Only the owner can publish; reload or disconnect replaces work, never unions it", "[quest]")
@@ -73,7 +86,7 @@ TEST_CASE("Only the owner can publish; reload or disconnect replaces work, never
     guest.Reset(1);
     guest.Receive(snapshot);
     QuestProgress local{GameId(0, 5), 10, true, false, false, {10}};
-    REQUIRE(Next(guest.Targets.front(), local, true).Apply);
+    REQUIRE(Compare(guest.Targets.front(), local, true).Automatic());
     guest.Reset(); // disconnect mid repair
     guest.Receive(snapshot);
     REQUIRE(guest.Targets.empty());
@@ -82,13 +95,13 @@ TEST_CASE("Only the owner can publish; reload or disconnect replaces work, never
     REQUIRE(guest.Targets.empty());
     snapshot.Epoch = 2;
     guest.Receive(snapshot);
-    REQUIRE(Next(guest.Targets.front(), local, true).Stage == 20); // guest older
+    REQUIRE(Compare(guest.Targets.front(), local, true).Missing.front() == 20); // guest older
     local = snapshot.Quests.front();
     guest.Reset(3);
     snapshot.Epoch = 3;
     snapshot.Quests.front() = {local.Id, 10, true, false, false, {10}};
     guest.Receive(snapshot);
-    REQUIRE_FALSE(Next(guest.Targets.front(), local, true).Apply); // owner older
+    REQUIRE_FALSE(Compare(guest.Targets.front(), local, true).Automatic()); // owner older
     snapshot.Quests.clear();
     guest.Receive(snapshot);
     REQUIRE(guest.Targets.empty()); // guest-only quest
@@ -134,4 +147,165 @@ TEST_CASE("Conditional items and looping scenes cannot freeze live updates", "[q
     REQUIRE_FALSE(held.WaitForScene(1));
     held.Track(220, 0);
     REQUIRE(held.WaitForScene(1));
+}
+
+TEST_CASE("Only quest commands stay local; malformed fixes never become broad selections", "[quest]")
+{
+    using Action = Command::Action;
+    REQUIRE(Parse("!other").Type == Action::Chat);
+    REQUIRE(Parse("hello !quests").Type == Action::Chat);
+    REQUIRE(Parse(" !quests ").Type == Action::List);
+    REQUIRE(Parse("!questfix 2 0").Stage == 0);
+    for (const char* bad : {"!quests yes", "!questfix", "!questfix 0", "!questfix 1 -1", "!questfix 1 65536",
+                            "!questfix 1 1x", "!questfix 1 yes 10", "!questfix 1 2 3"})
+        REQUIRE(Parse(bad).Type == Action::Invalid);
+}
+
+TEST_CASE("Behind by several scripted stages through terminal completion", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 200, false, true, false, {10, 40, 30, 200}};
+    QuestProgress local{owner.Id, 10, true, false, false, {10}};
+    const auto diff = Compare(owner, local, true);
+    REQUIRE(diff.Automatic());
+    Repair job{owner, diff.Missing};
+    LiveQueue live;
+    for (uint16_t stage : {40, 30, 200})
+    {
+        REQUIRE(job.ValidFor(owner, Compare(owner, local, true)));
+        REQUIRE(job.Remaining.front() == stage);
+        live.Track(stage, 2);
+        job.Advance();
+        REQUIRE_FALSE(job.Ready(.25, false)); // even with zero items
+        REQUIRE(live.Finish(stage));
+        REQUIRE_FALSE(job.Ready(.25, !live.Idle()));
+        REQUIRE(live.Finish(stage));
+        REQUIRE(job.Ready(0, !live.Idle()));
+        local.Current = stage;
+        local.Done.push_back(stage);
+    }
+    REQUIRE(job.Remaining.empty());
+    local.Running = false;
+    local.Completed = true;
+    REQUIRE(Compare(owner, local, true).Type == Kind::Match);
+    owner.Done.pop_back();
+    REQUIRE_FALSE(job.ValidFor(owner, Compare(owner, local, true)));
+}
+
+TEST_CASE("Large repairs and new starts require manual choice; unplayed history stays quiet", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 10, true, false, false, {1,2,3,4,5,6,7,8,9,10}};
+    QuestProgress local{owner.Id, 1, true, false, false, {1}};
+    auto diff = Compare(owner, local, true);
+    REQUIRE_FALSE(diff.Automatic());
+    Confirmation confirm;
+    Stages selection;
+    REQUIRE(Select(Parse("!questfix 1"), {owner, local}, {owner, local}, diff, confirm, selection) == Choice::Apply);
+    REQUIRE(selection.size() == 9);
+    local.Done.push_back(2);
+    REQUIRE(Compare(owner, local, true).Automatic());
+    local = {owner.Id};
+    owner.Done = {10};
+    REQUIRE(Compare(owner, local, false).Listed());
+    REQUIRE_FALSE(Compare(owner, local, false).Automatic());
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict); // stopped before
+    owner.Completed = true;
+    REQUIRE(Compare(owner, local, false).Type == Kind::Unplayed);
+    REQUIRE_FALSE(Compare(owner, local, false).Listed());
+}
+
+TEST_CASE("A witnessed repeat start can inherit Completed but not Failed", "[quest]")
+{
+    REQUIRE(InheritedCompletion(false, true, true, false));
+    REQUIRE_FALSE(InheritedCompletion(false, false, true, false));
+    REQUIRE_FALSE(InheritedCompletion(true, true, true, false));
+    REQUIRE_FALSE(InheritedCompletion(false, true, true, true));
+    REQUIRE_FALSE(InheritedCompletion(false, true, false, false));
+}
+
+TEST_CASE("Two guests consume snapshots independently and reset on another guest's load", "[quest]")
+{
+    QuestSnapshot snapshot;
+    snapshot.Kind = QuestSnapshot::Type::Snapshot;
+    snapshot.Epoch = 1;
+    QuestProgress owner{GameId(0, 5), 30, true, false, false, {10, 20, 30}};
+    snapshot.Quests.push_back(owner);
+    View a, b;
+    a.Reset(1);
+    b.Reset(1);
+    a.Receive(snapshot);
+    b.Receive(snapshot);
+    ++a.Cursor;
+    REQUIRE(b.Cursor == 0);
+    REQUIRE(Compare(*a.Find(owner.Id), {owner.Id, 20, true, false, false, {10,20}}, true).Automatic());
+    REQUIRE(Compare(*b.Find(owner.Id), {owner.Id, 30, true, false, false, {10,30}}, true).Type == Kind::Gap);
+    a.Reset(2);
+    b.Reset(2);
+    a.Receive(snapshot);
+    REQUIRE_FALSE(a.Received);
+    snapshot.Epoch = 2;
+    b.Receive(snapshot);
+    REQUIRE(b.Received);
+    REQUIRE_FALSE(a.Find(owner.Id));
+}
+
+TEST_CASE("Only a verified suffix can mirror terminal completion or stop", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 200, false, true, false, {10, 40, 30, 200}};
+    auto local = owner;
+    local.Done = {10, 30, 40, 200};
+    local.Completed = false;
+    local.Running = true;
+    REQUIRE(FinishRun(owner, local) == Terminal::Complete);
+    local.Completed = true;
+    REQUIRE(FinishRun(owner, local) == Terminal::Stop);
+    local.Running = false;
+    REQUIRE(FinishRun(owner, local) == Terminal::None);
+    local.Completed = false;
+    REQUIRE(FinishRun(owner, local) == Terminal::Conflict); // never restart
+    local.Running = true;
+    local.Done[1] = 20;
+    REQUIRE(FinishRun(owner, local) == Terminal::Conflict);
+    local.Done = {10, 30, 200};
+    REQUIRE(FinishRun(owner, local) == Terminal::Conflict);
+    local = owner;
+    owner.Completed = false;
+    REQUIRE(FinishRun(owner, local) == Terminal::Conflict); // no uncompletion
+    local.Completed = false;
+    local.Running = true;
+    REQUIRE(FinishRun(owner, local) == Terminal::Stop);
+    local.Failed = true;
+    REQUIRE(FinishRun(owner, local) == Terminal::Conflict);
+}
+
+TEST_CASE("An overtaking live stage cannot turn a planned suffix into a gap repair", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 50, true, false, false, {10, 20, 30, 50}};
+    QuestProgress local{owner.Id, 10, true, false, false, {10}};
+    Repair job{owner, Compare(owner, local, true).Missing};
+    job.Before = local;
+    REQUIRE(job.Unchanged(local));
+    job.Advance();
+    local.Current = 20;
+    REQUIRE_FALSE(job.Unchanged(local)); // current is not proof of Done
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict);
+    local.Done.push_back(20);
+    REQUIRE(job.Unchanged(local));
+    local.Current = 50;
+    local.Done.push_back(50);
+    REQUIRE(Compare(owner, local, true).Type == Kind::Gap);
+    REQUIRE_FALSE(job.Unchanged(local));
+}
+
+TEST_CASE("Stage zero is not evidence of a start or a done stage", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 10, true, false, false, {0, 10}};
+    QuestProgress local{owner.Id};
+    const auto diff = Compare(owner, local, false);
+    REQUIRE(diff.NeverStarted);
+    REQUIRE_FALSE(diff.Automatic());
+    REQUIRE(diff.Type == Kind::Behind);
+    local.Running = true;
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict);
+    local.Done.push_back(0);
+    REQUIRE(Compare(owner, local, true).Automatic());
 }

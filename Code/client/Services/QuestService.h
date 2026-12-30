@@ -3,7 +3,7 @@
 #include <World.h>
 #include <Events/EventDispatcher.h>
 #include <Games/Events.h>
-#include <Structs/QuestSyncPolicy.h>
+#include <Structs/QuestCommand.h>
 #include <atomic>
 #include <chrono>
 
@@ -53,6 +53,8 @@ public:
     static void DebugDumpQuests();
     static bool StopQuest(uint32_t aformId);
 
+    void HandleCommand(QuestSync::Command aCommand) noexcept;
+
     using HeldStages = QuestSync::LiveQueue;
 
 private:
@@ -63,8 +65,15 @@ private:
     void Publish() noexcept;
     void CatchUp() noexcept;
     bool Eligible(TESQuest*) const noexcept;
-    static bool Busy(TESQuest*) noexcept;
-    void Warn(uint32_t aId, const QuestProgress& acOwner, const QuestProgress& acLocal, QuestSync::Decision aPlan) noexcept;
+    void ResetView(uint32_t aEpoch = 0, bool aPublisher = false) noexcept;
+    TESQuest* Resolve(GameId aId) noexcept;
+    QuestProgress ReadProgress(TESQuest* apQuest, GameId aId) noexcept;
+    QuestSync::Difference Compare(TESQuest* apQuest, const QuestSync::Listing& acEntry) noexcept;
+    bool Finished(TESQuest* apQuest) noexcept;
+    void BeginRun(TESQuest* apQuest) noexcept;
+    void AdvanceRepair() noexcept;
+    void Reply(const std::string& acMessage) noexcept;
+    void Review(TESQuest* apQuest, const QuestSync::Difference& acDiff, const char* acReason) noexcept;
     void OnConnected(const ConnectedEvent&) noexcept;
     void OnUpdate(const UpdateEvent&) noexcept;
     void OnDisconnected(const DisconnectedEvent&) noexcept;
@@ -95,9 +104,16 @@ private:
     QuestSync::View m_view{};
     Map<uint32_t, Vector<uint16_t>> m_observed{};
     TiltedPhoques::Set<uint32_t> m_stopped{};
-    TiltedPhoques::Set<uint64_t> m_warned{};
-    // Catch-up only repairs run-once quests. Suppress even a delayed callback until another save loads.
-    TiltedPhoques::Set<uint64_t> m_repaired{};
+    TiltedPhoques::Set<uint32_t> m_warned{};
+    TiltedPhoques::Set<uint32_t> m_notified{};
+    TiltedPhoques::Set<uint32_t> m_inherited{};
+    Map<uint32_t, TiltedPhoques::Set<uint16_t>> m_repaired{};
+    Vector<QuestSync::Listing> m_list{};
+    QuestSync::Confirmation m_confirmation{};
+    QuestSync::Repair m_job{};
+    uint32_t m_repairId{};
+    size_t m_unplayed{};
+    size_t m_lastUnplayed{};
     std::chrono::steady_clock::time_point m_readySince{};
     std::chrono::steady_clock::time_point m_nextSnapshot{};
     uint16_t m_applied{};

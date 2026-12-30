@@ -1,6 +1,7 @@
 #include <TiltedOnlinePCH.h>
 
 #include <Services/QuestService.h>
+#include <Services/OverlayService.h>
 #include <Services/TransportService.h>
 #include <Messages/NotifyQuestSync.h>
 #include <Messages/QuestSyncRequest.h>
@@ -12,20 +13,64 @@
 #include <Interface/UI.h>
 #include <PlayerCharacter.h>
 #include <Games/Overrides.h>
-#include <Utils.h>
+#include <string>
 
 namespace
 {
 using Clock = std::chrono::steady_clock;
 using SyncType = QuestSnapshot::Type;
 
-QuestProgress ReadProgress(TESQuest* apQuest, GameId aId) noexcept
+const char* Busy(TESQuest* apQuest = nullptr) noexcept
+{
+    auto* pPlayer = PlayerCharacter::Get();
+    auto* pUI = UI::Get();
+    if (!pPlayer || !pPlayer->parentCell || !pUI || pUI->GetMenuOpen(BSFixedString("Loading Menu")) ||
+        pUI->GetMenuOpen(BSFixedString("Main Menu")))
+        return "game loading";
+    if (pUI->GetMenuOpen(BSFixedString("Dialogue Menu")))
+        return "in dialogue";
+    if (pPlayer->IsInCombat())
+        return "in combat";
+    if (pUI->numPausesGame)
+        return "game paused";
+    if (apQuest)
+        for (BGSScene* pScene : apQuest->scenes)
+            if (pScene && pScene->isPlaying)
+                return "quest scene playing";
+    return nullptr;
+}
+
+std::string Name(TESQuest* apQuest)
+{
+    const char* pName = apQuest->fullName.value.AsAscii();
+    if (!pName || !*pName)
+        pName = apQuest->idName.AsAscii();
+    return pName && *pName ? std::string(pName) : fmt::format("Quest {:X}", apQuest->formID);
+}
+
+std::string Numbers(const QuestSync::Stages& acStages)
+{
+    std::string text;
+    for (uint16_t stage : acStages)
+        text += fmt::format("{}{}", text.empty() ? "" : ", ", stage);
+    return text.empty() ? "none" : text;
+}
+
+const char* Label(QuestSync::Kind aType)
+{
+    if (aType == QuestSync::Kind::Behind)
+        return "behind";
+    return aType == QuestSync::Kind::Gap ? "gap" : "conflict";
+}
+} // namespace
+
+QuestProgress QuestService::ReadProgress(TESQuest* apQuest, GameId aId) noexcept
 {
     QuestProgress state;
     state.Id = aId;
     state.Current = apQuest->currentStage;
     state.Running = !apQuest->IsStopped();
-    state.Completed = (apQuest->flags & TESQuest::Completed) != 0;
+    state.Completed = Finished(apQuest) && (apQuest->flags & TESQuest::Completed);
     state.Failed = (apQuest->flags & TESQuest::Failed) != 0;
     for (TESQuest::Stage* pStage : apQuest->stages)
     {
@@ -35,28 +80,29 @@ QuestProgress ReadProgress(TESQuest* apQuest, GameId aId) noexcept
     }
     return state;
 }
-} // namespace
+
+TESQuest* QuestService::Resolve(GameId aId) noexcept
+{
+    const uint32_t id = m_world.GetModSystem().GetGameId(aId);
+    auto* pQuest = id ? Cast<TESQuest>(TESForm::GetById(id)) : nullptr;
+    GameId check{};
+    return Eligible(pQuest) && m_world.GetModSystem().GetServerModId(id, check) && check == aId ? pQuest : nullptr;
+}
+
+QuestSync::Difference QuestService::Compare(TESQuest* apQuest, const QuestSync::Listing& acEntry) noexcept
+{
+    const bool stopped = m_stopped.contains(apQuest->formID);
+    auto diff = QuestSync::Compare(acEntry.Owner, acEntry.Local, stopped || apQuest->alreadyRun);
+    if (diff.Listed() && (stopped || (acEntry.Local.Running && !apQuest->IsEnabled())))
+        diff.Type = QuestSync::Kind::Conflict;
+    return diff;
+}
 
 bool QuestService::Eligible(TESQuest* apQuest) const noexcept
 {
     return apQuest && !IsNonSyncableQuest(apQuest) &&
            (m_world.GetServerSettings().SyncMiscQuests ||
             (apQuest->type != TESQuest::Type::None && apQuest->type != TESQuest::Type::Miscellaneous));
-}
-
-bool QuestService::Busy(TESQuest* apQuest) noexcept
-{
-    auto* pPlayer = PlayerCharacter::Get();
-    auto* pUI = UI::Get();
-    if (!pPlayer || !pPlayer->parentCell || !pUI || pUI->GetMenuOpen(BSFixedString("Loading Menu")) ||
-        pUI->GetMenuOpen(BSFixedString("Main Menu")) || pUI->GetMenuOpen(BSFixedString("Dialogue Menu")) ||
-        pPlayer->IsInCombat() || (apQuest->flags & TESQuest::StageWait))
-        return true;
-
-    for (BGSScene* pScene : apQuest->scenes)
-        if (pScene && pScene->isPlaying)
-            return true;
-    return false;
 }
 
 BSTEventResult QuestService::OnEvent(const TESLoadGameEvent*, const EventDispatcher<TESLoadGameEvent>*)
@@ -66,10 +112,22 @@ BSTEventResult QuestService::OnEvent(const TESLoadGameEvent*, const EventDispatc
     return BSTEventResult::kOk;
 }
 
+void QuestService::ResetView(uint32_t aEpoch, bool aPublisher) noexcept
+{
+    if (m_repairId)
+        spdlog::info("[QuestSync] cancelling quest={:X} on view reset; waiting for fresh snapshot", m_repairId);
+    m_view.Reset(aEpoch, aPublisher);
+    m_job = {};
+    m_repairId = 0;
+    m_list.clear();
+    m_confirmation = {};
+    m_unplayed = 0;
+}
+
 void QuestService::LeaveSync() noexcept
 {
     ++m_session;
-    m_view.Reset();
+    ResetView();
     m_readySince = {};
     m_applied = m_unsafe = 0;
     m_hello = false;
@@ -88,11 +146,14 @@ void QuestService::OnSync(const NotifyQuestSync& acMessage) noexcept
 
     if (data.Kind == SyncType::Reset || data.Kind == SyncType::Publish)
     {
-        m_view.Reset(data.Epoch, data.Kind == SyncType::Publish);
+        ResetView(data.Epoch, data.Kind == SyncType::Publish);
         m_nextSnapshot = {};
     }
     else if (data.Kind == SyncType::Snapshot && !m_world.GetPartyService().IsLeader())
+    {
         m_view.Receive(data);
+        m_unplayed = 0;
+    }
 }
 
 bool QuestService::UpdateShared(double aDelta) noexcept
@@ -105,6 +166,9 @@ bool QuestService::UpdateShared(double aDelta) noexcept
         m_stopped.clear();
         m_observed.clear();
         m_warned.clear();
+        m_notified.clear();
+        m_inherited.clear();
+        m_lastUnplayed = 0;
         m_repaired.clear();
         m_hello = true;
     }
@@ -139,7 +203,7 @@ bool QuestService::UpdateShared(double aDelta) noexcept
     if (m_readySince == Clock::time_point{})
         m_readySince = now;
     if (now - m_readySince < std::chrono::seconds(2))
-        return false;
+        return true; // Delay snapshots, not live fragment timeouts.
 
     if (m_view.Publisher && party.IsLeader() && party.GetPartyMembers().size() > 1 && now >= m_nextSnapshot)
     {
@@ -148,10 +212,10 @@ bool QuestService::UpdateShared(double aDelta) noexcept
     }
     else if (!m_view.Publisher && !party.IsLeader() && m_view.Epoch)
     {
-        if (!m_view.Targets.empty() && !pPlayer->IsInCombat() && !pUI->GetMenuOpen(BSFixedString("Dialogue Menu")))
+        if (m_view.Received && !Busy())
             CatchUp();
 
-        if ((m_applied || m_unsafe) && m_view.Targets.empty())
+        if ((m_applied || m_unsafe) && !m_repairId)
         {
             QuestSyncRequest report;
             report.Data.Kind = SyncType::Report;
@@ -160,8 +224,6 @@ bool QuestService::UpdateShared(double aDelta) noexcept
             report.Data.Unsafe = m_unsafe;
             if (transport.Send(report))
             {
-                if (m_unsafe)
-                    Utils::ShowHudMessage(fmt::format("Quest sync: {} differences need review. See the client log.", m_unsafe).c_str());
                 m_applied = m_unsafe = 0;
             }
         }
@@ -207,61 +269,255 @@ void QuestService::Publish() noexcept
     m_world.GetTransport().Send(request);
 }
 
-void QuestService::Warn(uint32_t aId, const QuestProgress& acOwner, const QuestProgress& acLocal, QuestSync::Decision aPlan) noexcept
+void QuestService::Reply(const std::string& acMessage) noexcept
 {
-    if (!m_warned.insert((uint64_t(aId) << 16) | aPlan.Stage).second)
-        return;
-    ++m_unsafe;
-    std::string missing;
-    for (uint16_t stage : acOwner.Done)
-        if (!QuestSync::Contains(acLocal, stage))
-            missing += fmt::format("{}{}", missing.empty() ? "" : ",", stage);
+    spdlog::info("[QuestSync] {}", acMessage);
+    m_world.GetOverlayService().SendSystemMessage(acMessage);
+}
 
-    spdlog::warn("[QuestSync] manual review quest={:X} local={} owner={} missing=[{}] reason={}",
-                 aId, acLocal.Current, acOwner.Current, missing, aPlan.Reason);
+void QuestService::Review(TESQuest* apQuest, const QuestSync::Difference& acDiff, const char* acReason) noexcept
+{
+    if (!m_warned.insert(apQuest->formID).second)
+        return;
+
+    ++m_unsafe;
+    spdlog::warn("[QuestSync] review quest={:X} missing=[{}] reason={}", apQuest->formID, Numbers(acDiff.Missing), acReason);
+    Reply(fmt::format("{}: {}. Use !quests to review.", Name(apQuest), acReason));
 }
 
 void QuestService::CatchUp() noexcept
 {
-    // Budget comparisons over frames and apply at most one stage. Re-read both the quest
-    // flags and its done set each time; a live event can overtake a snapshot.
-    for (size_t i = 0; i < 24 && !m_view.Targets.empty(); ++i)
+    using namespace QuestSync;
+    if (m_repairId)
     {
-        const auto& owner = m_view.Targets.back();
-        const uint32_t id = m_world.GetModSystem().GetGameId(owner.Id);
-        GameId check{};
-        auto* pQuest = id ? Cast<TESQuest>(TESForm::GetById(id)) : nullptr;
-        if (Eligible(pQuest) && m_world.GetModSystem().GetServerModId(id, check) && check == owner.Id &&
-            !m_heldStages.contains(id) && !Busy(pQuest))
-        {
-            const auto local = ReadProgress(pQuest, owner.Id);
-            auto plan = QuestSync::Next(owner, local, (pQuest->flags & TESQuest::RunOnce) != 0);
-            if (plan.Apply)
-            {
-                bool defined = false;
-                for (TESQuest::Stage* pStage : pQuest->stages)
-                    if (pStage && pStage->stageIndex == plan.Stage)
-                        defined = true;
-                const uint32_t items = pQuest->GetStageItemCount(plan.Stage);
-                plan = QuestSync::CheckStage(plan, defined, items);
-                if (plan.Apply && !m_loaded && !m_stopped.contains(id))
-                {
-                    ScopedQuestOverride guard;
-                    const uint64_t key = (uint64_t(id) << 16) | plan.Stage;
-                    if (m_repaired.insert(key).second && pQuest->ScriptSetStage(plan.Stage))
-                    {
-                        spdlog::info("[QuestSync] repaired quest={:X} stage={} from={} owner={} epoch={}", id, plan.Stage,
-                                     local.Current, owner.Current, m_view.Epoch);
-                        ++m_applied;
-                        return;
-                    }
-                    plan.Reason = "engine did not retain stage; no automatic retry";
-                }
-            }
-            if (plan.Reason)
-                Warn(id, owner, local, plan);
-        }
-        // Busy quests are rechecked against the next fresh snapshot.
-        m_view.Targets.pop_back();
+        AdvanceRepair();
+        return;
     }
+
+    for (size_t i = 0; i < 24 && m_view.Cursor < m_view.Targets.size(); ++i)
+    {
+        const auto& owner = m_view.Targets[m_view.Cursor++];
+        auto* pQuest = Resolve(owner.Id);
+        if (!pQuest || m_heldStages.contains(pQuest->formID))
+            continue;
+        const auto local = ReadProgress(pQuest, owner.Id);
+        const auto diff = Compare(pQuest, {owner, local});
+        if (diff.Type == Kind::Unplayed)
+            ++m_unplayed;
+        if (!diff.Listed())
+            continue;
+        if (!diff.Automatic())
+        {
+            Review(pQuest, diff, diff.Type == Kind::Behind ? "manual catch-up available" : Label(diff.Type));
+            continue;
+        }
+        if (Busy(pQuest))
+            continue; // Never force historical replay through a scene. Retry on the next snapshot.
+        m_repairId = pQuest->formID;
+        m_job = {owner, diff.Missing};
+        m_job.Before = local;
+        return;
+    }
+    if (m_view.Cursor == m_view.Targets.size() && m_unplayed != m_lastUnplayed)
+    {
+        spdlog::info("[QuestSync] skipped {} inactive owner quests never played here", m_unplayed);
+        m_lastUnplayed = m_unplayed;
+    }
+}
+
+void QuestService::HandleCommand(QuestSync::Command aCommand) noexcept
+{
+    using namespace QuestSync;
+    using Action = Command::Action;
+    spdlog::info("[QuestSync] local command action={} entry={} stage={}", static_cast<int>(aCommand.Type), aCommand.Number,
+                 aCommand.Stage ? std::to_string(*aCommand.Stage) : "all");
+    if (aCommand.Type != Action::Confirm)
+        m_confirmation = {};
+    if (aCommand.Type == Action::Invalid)
+        return Reply("Use !quests, !questfix N, or !questfix N STAGE.");
+    const auto& party = m_world.GetPartyService();
+    if (!m_shared || !m_world.GetTransport().IsOnline() || !party.IsInParty() || party.IsLeader() || m_view.Publisher)
+        return Reply("Quest commands require a guest in the shared owner's party.");
+    if (m_loaded || m_hello || !m_view.Received)
+        return Reply("Waiting for the owner's quest snapshot.");
+    if (const char* reason = Busy())
+        return Reply(fmt::format("Quest sync busy: {}.", reason));
+
+    if (aCommand.Type == Action::List)
+    {
+        m_list.clear();
+        for (const auto& owner : m_view.Targets)
+        {
+            auto* pQuest = Resolve(owner.Id);
+            if (!pQuest)
+                continue;
+            Listing entry{owner, ReadProgress(pQuest, owner.Id)};
+            const auto diff = Compare(pQuest, entry);
+            if (!diff.Listed())
+                continue;
+            m_list.push_back(std::move(entry));
+            Reply(fmt::format("{}. {} ({}) missing: {}", m_list.size(), Name(pQuest), Label(diff.Type), Numbers(diff.Missing)));
+        }
+        if (m_list.empty())
+            Reply("No active quest differences.");
+        else
+            Reply("!questfix N or !questfix N STAGE. Gaps need confirmation. Conflicts cannot be replayed.");
+        return;
+    }
+
+    if (!aCommand.Number || aCommand.Number > m_list.size())
+        return Reply("Unknown quest number. Run !quests first.");
+    if (m_repairId)
+        return Reply("Quest sync busy: another repair is running.");
+    const auto& listed = m_list[aCommand.Number - 1];
+    const auto* pOwner = m_view.Find(listed.Owner.Id);
+    auto* pQuest = Resolve(listed.Owner.Id);
+    if (!pQuest || !pOwner)
+        return Reply("Quest no longer available. Run !quests again.");
+    if (const char* reason = Busy(pQuest))
+        return Reply(fmt::format("Quest sync busy: {}.", reason));
+    if (m_heldStages.contains(pQuest->formID))
+        return Reply("Quest sync busy: waiting for a live update or fragment.");
+
+    const Listing now{*pOwner, ReadProgress(pQuest, pOwner->Id)};
+    const auto diff = Compare(pQuest, now);
+    Stages stages;
+    const bool single = aCommand.Stage.has_value() || m_confirmation.Stage.has_value();
+    const auto choice = Select(aCommand, listed, now, diff, m_confirmation, stages);
+    if (choice == Choice::Refuse)
+        return Reply("Not confirmed, conflicting, changed, or not missing here. Check !quests.");
+    if (choice == Choice::Ask)
+        return Reply(fmt::format("{}: run {}? Earlier scripts may move NPCs or restart scenes. Confirm: !questfix {} yes",
+                                 Name(pQuest), Numbers(stages), aCommand.Number));
+
+    Reply(fmt::format("{}: queued stages {}.", Name(pQuest), Numbers(stages)));
+    m_repairId = pQuest->formID;
+    m_job = {*pOwner, std::move(stages), true, diff.NeverStarted, single};
+    m_job.Before = now.Local;
+}
+
+void QuestService::AdvanceRepair() noexcept
+{
+    using namespace QuestSync;
+    const uint32_t id = m_repairId;
+    const auto* pOwner = m_view.Find(m_job.Owner.Id);
+    auto* pQuest = Resolve(m_job.Owner.Id);
+    const auto end = [this]()
+    {
+        m_job = {};
+        m_repairId = 0;
+    };
+    if (!pQuest || pQuest->formID != id || !pOwner || *pOwner != m_job.Owner)
+    {
+        spdlog::info("[QuestSync] cancelled quest={:X} owner progress changed or unavailable", id);
+        if (m_job.Manual)
+            Reply("Quest changed. Check !quests again.");
+        return end();
+    }
+    // OnUpdate drains live queues (including the five-second deadline) even
+    // during dialogue or combat. Never force a historical stage through a scene.
+    if (!m_job.Ready(m_frameSeconds, m_heldStages.contains(id)))
+        return;
+    if (Busy(pQuest))
+    {
+        m_job.SceneSeconds += m_frameSeconds;
+        if (m_job.SceneSeconds < 120.)
+            return;
+        spdlog::warn("[QuestSync] deferred quest={:X} scene still busy after 120s", id);
+        if (m_job.Manual)
+            Reply(fmt::format("{}: still busy. Check !quests later.", Name(pQuest)));
+        return end();
+    }
+
+    const auto local = ReadProgress(pQuest, pOwner->Id);
+    const auto diff = Compare(pQuest, {*pOwner, local});
+    const auto abortRepair = [&](const char* acReason)
+    {
+        spdlog::warn("[QuestSync] interrupted quest={:X} reason={}", id, acReason);
+        if (m_job.Manual)
+            Reply(fmt::format("{}: {}. Check !quests.", Name(pQuest), acReason));
+        else
+            Review(pQuest, diff, acReason);
+        end();
+    };
+    if (m_loaded)
+        return end();
+    if (m_job.Last && !Contains(local, *m_job.Last))
+        return abortRepair("stage not marked done by the game");
+
+    ScopedQuestOverride guard;
+    if (m_job.Remaining.empty())
+    {
+        // A selected single stage must not close a quest with other gaps.
+        if (!m_job.Single || diff.Missing.empty())
+        {
+            const auto action = FinishRun(*pOwner, local);
+            if (action == Terminal::Conflict)
+                return abortRepair("quest status or progress differs");
+            if (action == Terminal::Complete)
+            {
+                if (!pQuest->IsEnabled() || m_stopped.contains(id))
+                    return abortRepair("quest stopped before completion");
+                pQuest->SetCompleted(false);
+                spdlog::info("[QuestSync] complete quest={:X} epoch={}", id, m_view.Epoch);
+                if (!Finished(pQuest))
+                    return abortRepair("game did not confirm completion");
+                m_job.Pause = .5;
+                return;
+            }
+            if (action == Terminal::Stop)
+            {
+                StopQuest(id);
+                m_stopped.insert(id);
+                spdlog::info("[QuestSync] stop quest={:X} epoch={}", id, m_view.Epoch);
+                if (!pQuest->IsStopped())
+                    return abortRepair("game did not confirm stop");
+            }
+        }
+        if (m_notified.insert(id).second || m_job.Manual)
+            Reply(fmt::format("{}: {}.", Name(pQuest), m_job.Single ? "selected stage applied" : "caught up"));
+        return end();
+    }
+
+    if (!m_job.ValidFor(*pOwner, diff) || !m_job.Unchanged(local) || !diff.Listed())
+        return abortRepair("local progress changed");
+    if (m_job.Start)
+    {
+        bool success = false;
+        pQuest->EnsureQuestStarted(success, false);
+        if (!pQuest->IsEnabled() || Finished(pQuest))
+            return abortRepair("game did not start quest");
+        BeginRun(pQuest);
+        m_job.Start = false;
+        m_job.Before = ReadProgress(pQuest, pOwner->Id);
+        std::erase_if(m_job.Remaining, [&](uint16_t stage) { return Contains(m_job.Before, stage); });
+        m_job.Pause = .5;
+        spdlog::info("[QuestSync] manual start quest={:X} epoch={}", id, m_view.Epoch);
+        return;
+    }
+
+    const uint16_t stage = m_job.Remaining.front();
+    if (!Contains(*pOwner, stage) || pQuest->IsStageReached(stage) || !pQuest->IsEnabled() || Finished(pQuest))
+        return abortRepair("stage not safe to replay");
+    bool defined = false;
+    for (TESQuest::Stage* pStage : pQuest->stages)
+        if (pStage && pStage->stageIndex == stage)
+            defined = true;
+    if (!defined)
+        return abortRepair("unknown quest stage");
+
+    auto& attempts = m_repaired[id];
+    if (!attempts.insert(stage).second && !m_job.Manual)
+        return abortRepair("stage already attempted");
+    const uint32_t items = pQuest->GetStageItemCount(stage);
+    const bool reached = pQuest->ScriptSetStage(stage);
+    spdlog::info("[QuestSync] repair quest={:X} stage={} from={} owner={} epoch={} manual={} items={} reached={}",
+                 id, stage, local.Current, pOwner->Current, m_view.Epoch, m_job.Manual, items, reached);
+    if (!reached)
+        return abortRepair("game did not accept stage");
+    if (items)
+        m_heldStages[id].Track(stage, items);
+    ++m_applied;
+    m_job.Before = local;
+    m_job.Advance();
 }

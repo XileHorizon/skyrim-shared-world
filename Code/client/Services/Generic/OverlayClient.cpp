@@ -7,6 +7,7 @@
 #include <Services/OverlayClient.h>
 #include <Services/TransportService.h>
 #include <Services/EmoteService.h>
+#include <Services/QuestService.h>
 
 #include <Messages/SendChatMessageRequest.h>
 #include <Messages/TeleportRequest.h>
@@ -143,6 +144,15 @@ void OverlayClient::ProcessChatMessage(CefRefPtr<CefListValue> aEventArgs)
     std::string contents = aEventArgs->GetString(1).ToString();
     if (!contents.empty())
     {
+        // The Angular command prefix is '/'. Consume these locally, including
+        // invalid arguments, before any channel can send them to the server.
+        const auto command = QuestSync::Parse(contents);
+        if (command.Type != QuestSync::Command::Action::Chat)
+        {
+            World::Get().GetRunner().Queue([command]() { World::Get().ctx().at<QuestService>().HandleCommand(command); });
+            return;
+        }
+
         SendChatMessageRequest messageRequest;
         messageRequest.MessageType = static_cast<ChatMessageType>(aEventArgs->GetInt(0));
         messageRequest.ChatMessage = contents;
