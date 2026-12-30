@@ -3,7 +3,7 @@
 
 bool NotifyWorldMemory::Valid() const noexcept
 {
-    if ((HoldQuests && Mode != State::Active) || !Nonce || Note.size() > WorldWire::kMaxText || Note.find('\0') != String::npos ||
+    if ((OwnerRolledBack && Mode != State::Active) || !Nonce || Note.size() > WorldWire::kMaxText || Note.find('\0') != String::npos ||
         Dead.size() + Undone.size() > WorldWire::kMaxIds)
         return false;
     if (Mode != State::Active && (!Dead.empty() || !Undone.empty()))
@@ -38,7 +38,7 @@ void NotifyWorldMemory::SerializeRaw(Buffer::Writer& aWriter) const noexcept
             WorldWire::WriteId(aWriter, id);
     }
     WorldWire::WriteText(aWriter, Note);
-    aWriter.WriteBits(HoldQuests, 8);
+    aWriter.WriteBits(OwnerRolledBack, 8);
 }
 
 void NotifyWorldMemory::DeserializeRaw(Buffer::Reader& aReader) noexcept
@@ -53,9 +53,9 @@ void NotifyWorldMemory::DeserializeRaw(Buffer::Reader& aReader) noexcept
         in.Good = false;
     else
     {
-        const uint32_t hold = in.Bits(8);
-        in.Good = in.Good && hold <= 1;
-        parsed.HoldQuests = hold == 1;
+        const uint32_t rollback = in.Bits(8);
+        in.Good = in.Good && rollback <= 1;
+        parsed.OwnerRolledBack = rollback == 1;
     }
     *this = in.Good && aReader.GetBytePosition() == aReader.GetBuffer()->GetSize() && parsed.Valid() ? parsed : NotifyWorldMemory{};
 }

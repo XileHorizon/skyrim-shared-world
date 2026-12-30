@@ -81,7 +81,7 @@ void WorldMemoryService::OnPlayerLeave(const PlayerLeaveEvent& acEvent) noexcept
 {
     const uint32_t id = acEvent.pPlayer->GetId();
     m_players.erase(id);
-    m_heldGuests.erase(id);
+    m_rollbackNotices.erase(id);
     if (!m_owner.Connections.contains(id))
         return;
     m_ambiguous = m_ambiguous || !m_owner.Confirmed || m_state.IsPaused();
@@ -109,12 +109,12 @@ void WorldMemoryService::OnRequest(const PacketEvent<WorldMemoryRequest>& acPack
             if (auto* pParty = m_world.GetPartyService().GetPlayerParty(&player))
                 pParty->Relay.Reset();
         m_players.erase(id);
-        m_heldGuests.erase(id);
+        m_rollbackNotices.erase(id);
         if (m_owner.Sole(id))
         {
             m_owner.Confirmed = false;
             m_state.OwnerLeft();
-            Broadcast("Owner loading a save. Memory paused.");
+            Broadcast("Owner loading a save. Memory paused.", true);
         }
         return;
     }
@@ -219,9 +219,12 @@ void WorldMemoryService::HandleClock(Player& aPlayer, const WorldMemoryRequest& 
         return;
     }
     if (result == State::ClockResult::kRolledBack && QuestService::Enabled())
-        for (Player* pGuest : m_world.GetPlayerManager())
-            if (pGuest != &aPlayer)
-                m_heldGuests.insert(pGuest->GetId());
+    {
+        if (auto* pParty = m_world.GetPartyService().GetPlayerParty(&aPlayer))
+            for (Player* pGuest : pParty->Members)
+                if (pGuest != &aPlayer)
+                    m_rollbackNotices.insert(pGuest->GetId());
+    }
     if (!m_state.IsPaused())
     {
         m_writes.Dirty = true;
@@ -229,11 +232,23 @@ void WorldMemoryService::HandleClock(Player& aPlayer, const WorldMemoryRequest& 
             Save();
     }
     if (wasActive != Active() || aHello || result == State::ClockResult::kRolledBack)
-        Broadcast(!Active() ? "World memory paused. Checking save or server storage." :
-                  result == State::ClockResult::kRolledBack ? "World rolled back. Load matching saves; no NPCs reset." : "World memory active.");
+    {
+        // Still broadcast every gate transition. Do not stack transient
+        // checking/ready HUD lines on top of the guest's quest summary.
+        if (Active())
+        {
+            const bool rolledBack = result == State::ClockResult::kRolledBack;
+            Broadcast(rolledBack ? "World rolled back. No NPCs reset." : "World memory active.", !rolledBack);
+        }
+        else
+        {
+            const bool checking = result == State::ClockResult::kUnconfirmed && !m_check.BackupFailed && !m_writes.Failed && !m_restorePending;
+            Broadcast("World memory paused. Checking save or server storage.", checking);
+        }
+    }
 }
 
-void WorldMemoryService::Notify(Player& aPlayer, uint32_t aNonce, const char* apNote) const noexcept
+void WorldMemoryService::Notify(Player& aPlayer, uint32_t aNonce, const char* apNote) noexcept
 {
     NotifyWorldMemory msg;
     msg.Nonce = aNonce;
@@ -256,7 +271,11 @@ void WorldMemoryService::Notify(Player& aPlayer, uint32_t aNonce, const char* ap
         if (mods.Valid && convert(m_state.Dead(), msg.Dead) && convert(m_state.Undone(), msg.Undone))
         {
             msg.Mode = Mode::Active;
-            msg.HoldQuests = m_heldGuests.contains(aPlayer.GetId());
+            // Defer the guest's one notice until it has an owner snapshot
+            // to compare. A failed save or plugin check leaves it pending.
+            msg.OwnerRolledBack = m_rollbackNotices.erase(aPlayer.GetId()) != 0;
+            if (msg.OwnerRolledBack)
+                msg.Note.clear();
         }
         else
         {
@@ -268,13 +287,13 @@ void WorldMemoryService::Notify(Player& aPlayer, uint32_t aNonce, const char* ap
     aPlayer.Send(msg);
 }
 
-void WorldMemoryService::Broadcast(const char* apNote) const noexcept
+void WorldMemoryService::Broadcast(const char* apNote, bool aOwnerNoteOnly) noexcept
 {
     if (*apNote)
         spdlog::info("[WorldMemory] {}", apNote);
     for (const auto& [id, nonce] : m_players)
         if (Player* pPlayer = m_world.GetPlayerManager().GetById(id))
-            Notify(*pPlayer, nonce, apNote);
+            Notify(*pPlayer, nonce, aOwnerNoteOnly && !m_owner.Sole(id) ? "" : apNote);
     // Send the memory gate before any quest reset or invitation to publish.
     if (!m_players.empty())
         m_world.GetPartyService().RefreshQuestAuthority();

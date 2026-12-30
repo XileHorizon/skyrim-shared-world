@@ -21,13 +21,13 @@ struct NotifyWorldMemory final : ServerMessage
     void SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept override;
     void DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept override;
 
-    bool operator==(const NotifyWorldMemory& acRhs) const noexcept { return GetOpcode() == acRhs.GetOpcode() && Mode == acRhs.Mode && Nonce == acRhs.Nonce && HoldQuests == acRhs.HoldQuests && Ack == acRhs.Ack && Dead == acRhs.Dead && Undone == acRhs.Undone && Note == acRhs.Note; }
+    bool operator==(const NotifyWorldMemory& acRhs) const noexcept { return GetOpcode() == acRhs.GetOpcode() && Mode == acRhs.Mode && Nonce == acRhs.Nonce && OwnerRolledBack == acRhs.OwnerRolledBack && Ack == acRhs.Ack && Dead == acRhs.Dead && Undone == acRhs.Undone && Note == acRhs.Note; }
 
     enum class State : uint8_t { Invalid, Pending, Active, Receipt };
     bool Valid() const noexcept;
     State Mode{};
     uint32_t Nonce{};
-    bool HoldQuests{}; // guest must load a matching save after owner rollback
+    bool OwnerRolledBack{}; // one-shot guest summary, never a permission gate
     GameId Ack{};
     Vector<GameId> Dead{};
     Vector<GameId> Undone{};

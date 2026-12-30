@@ -28,7 +28,29 @@ Changing a face or upgrading from an older fingerprint may pause sharing.
    the server, preserve the current ledger and replace it with the verified
    pre-enrollment copy while offline. This also restores the old fingerprint.
 
-After an owner rollback, guests should load a matching save. Reconnecting alone
-does not clear a guest's in-memory quest hold. No quest rewind or automatic
-resurrection is attempted. A load is not proof the selected saves match:
-check the save pair before resuming play.
+## Reloading a save
+
+Live party starts, stages and stops keep working while memory is checked or
+unavailable. Loading a game clears old live deduplication history so the
+owner can reach the same stages again. Snapshots and catch-up still require
+the verified owner and a fresh view of the loaded game.
+
+The rollback margin is **one game minute** (1/1440 day), not one wall minute.
+Both consistent readings must still be more than that far behind the last
+owner clock. Readings must be 1–12 real seconds apart, nondecreasing, and
+advance by no more than 60 game seconds per real second plus 6 game seconds.
+A save over one game minute before the first recorded clock pauses memory
+instead. A failed backup also prevents rollback.
+
+At the default 20× scale, a minute of uninterrupted play is 20 game minutes.
+After a verified backup, deaths stamped more than one game minute after the
+first confirmed reading (clamped to the start of memory) are forgotten. Older
+deaths remain recorded. No NPCs are resurrected. An out-of-step corpse can
+still produce a named warning. Plot ownership stays put; a plot owner's
+older save can change which pieces are shown.
+
+Guests get one summary of quests ahead when a fresh owner snapshot arrives.
+Loading a matching save is optional. No quest is rewound and no guest history
+is sent back to the owner. Already reached stages are skipped as the owner
+replays them. Newly reached live stages still sync both ways, and safe
+catch-up continues on other quests.

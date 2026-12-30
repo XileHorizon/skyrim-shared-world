@@ -76,25 +76,23 @@ struct MemorySession
         }
     };
 
-    // A transport reconnect is not evidence that a guest changed saves.
-    bool HoldQuests{};
-    bool HoldAfterRollback(bool aHold) noexcept
-    {
-        if (!aHold || HoldQuests)
-            return false;
-        HoldQuests = true;
-        return true; // exactly one guest notice for the loaded save
-    }
-
     uint32_t QuestNonce(bool aLoading = false) const noexcept
     {
-        return !aLoading && Hello && Active && !HoldQuests ? Nonce : 0;
+        return !aLoading && Hello && Active ? Nonce : 0;
     }
 
-    void Reset(bool aNewSave = false)
+    bool RollbackNotice{};
+    bool ConsumeRollbackNotice() noexcept
     {
-        if (aNewSave)
-            HoldQuests = false;
+        if (!RollbackNotice || !QuestNonce())
+            return false;
+        RollbackNotice = false;
+        return true;
+    }
+
+    void Reset()
+    {
+        RollbackNotice = false;
         if (!++Nonce)
             ++Nonce;
         Hello = Active = false;

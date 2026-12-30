@@ -232,7 +232,11 @@ bool QuestService::UpdateShared(double aDelta) noexcept
     else if (!m_view.Publisher && !party.IsLeader() && m_view.Epoch)
     {
         if (m_view.Received && !Busy())
+        {
+            if (m_world.GetWorldMemoryService().ConsumeRollbackNotice())
+                SummarizeRollback();
             CatchUp();
+        }
 
         if ((m_applied || m_unsafe) && !m_repairId)
         {
@@ -302,6 +306,31 @@ void QuestService::Review(TESQuest* apQuest, const QuestSync::Difference& acDiff
     ++m_unsafe;
     spdlog::warn("[QuestSync] review quest={:X} missing=[{}] reason={}", apQuest->formID, Numbers(acDiff.Missing), acReason);
     Reply(fmt::format("{}: {}. Use !quests to review.", QuestName(apQuest), acReason));
+}
+
+void QuestService::SummarizeRollback() noexcept
+{
+    // Include quests absent from the owner's complete snapshot, not just
+    // quests the owner already had at the earlier save. Read only; the
+    // guest never publishes its progress back to the rolled-back owner.
+    Map<GameId, const QuestProgress*> targets;
+    for (const auto& owner : m_view.Targets)
+        targets.emplace(owner.Id, &owner);
+    m_view.RollbackAhead.clear();
+    for (TESQuest* pQuest : ModManager::Get()->quests)
+    {
+        GameId id{};
+        if (!Eligible(pQuest) || !m_world.GetModSystem().GetServerModId(pQuest->formID, id) ||
+            m_world.GetModSystem().GetGameId(id) != pQuest->formID)
+            continue;
+        const auto it = targets.find(id);
+        const auto* pOwner = it == targets.end() ? nullptr : it->second;
+        if (QuestSync::View::Ahead(pOwner, ReadProgress(pQuest, id)))
+            m_view.RollbackAhead.insert(pQuest->formID);
+    }
+    const size_t count = m_view.RollbackAhead.size();
+    Reply(fmt::format("Owner rolled back. You're ahead on {} quest{}. Loading a matching save is optional.",
+                      count, count == 1 ? "" : "s"));
 }
 
 void QuestService::CatchUp() noexcept
@@ -413,7 +442,8 @@ void QuestService::HandleCommand(QuestSync::Command aCommand) noexcept
             if (!diff.Listed())
                 continue;
             m_list.push_back(std::move(entry));
-            const bool settling = diff.Type == Kind::Conflict && !m_view.Warned.contains(pQuest->formID);
+            const bool settling = diff.Type == Kind::Conflict && !m_view.Warned.contains(pQuest->formID) &&
+                                  !m_view.RollbackAhead.contains(pQuest->formID);
             Reply(fmt::format("{}. {} ({}) missing: {}", m_list.size(), QuestName(pQuest),
                               settling ? "conflict, settling" : Label(diff.Type), Numbers(diff.Missing)));
         }

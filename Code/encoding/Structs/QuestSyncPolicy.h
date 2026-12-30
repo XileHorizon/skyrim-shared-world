@@ -81,7 +81,10 @@ inline Difference Compare(const QuestProgress& acOwner, const QuestProgress& acL
         return diff;
     }
 
-    bool conflict = (!localActive && !diff.NeverStarted) || acOwner.Failed;
+    // Current can be ahead even without a Done bit. Never offer the
+    // owner's other missing stages as a repair across that divergence.
+    bool conflict = (!localActive && !diff.NeverStarted) || acOwner.Failed ||
+                    (acLocal.Current > acOwner.Current && !Contains(acOwner, acLocal.Current));
     uint16_t highest = acLocal.Current;
     for (uint16_t stage : acLocal.Done)
     {
@@ -383,8 +386,29 @@ struct View
     double ActiveSeconds{};
     TiltedPhoques::Map<uint32_t, ConflictWindow> Conflicts{};
 
+    // A summary is informational only. Never turn guest history into
+    // relay events or prevent a different quest from catching up.
+    TiltedPhoques::Set<uint32_t> RollbackAhead{};
+
+    static bool Ahead(const QuestProgress* apOwner, const QuestProgress& acLocal) noexcept
+    {
+        if (!apOwner) // the owner may have rolled back to before the quest started
+            return acLocal.Running || acLocal.Completed || acLocal.Failed || !acLocal.Done.empty();
+        if (apOwner->Id != acLocal.Id)
+            return false;
+        return (acLocal.Completed && !apOwner->Completed) || (acLocal.Failed && !apOwner->Failed) ||
+               (acLocal.Current > apOwner->Current && !Contains(*apOwner, acLocal.Current)) ||
+               std::any_of(acLocal.Done.begin(), acLocal.Done.end(), [&](uint16_t stage) { return !Contains(*apOwner, stage); });
+    }
+
     bool Settling(uint32_t aId, Kind aKind, const QuestProgress& acOwner, const QuestProgress& acLocal) noexcept
     {
+        if (RollbackAhead.contains(aId))
+        {
+            if (aKind == Kind::Conflict && Ahead(&acOwner, acLocal))
+                return true; // already covered by the rollback summary
+            RollbackAhead.erase(aId);
+        }
         if (aKind != Kind::Conflict)
         {
             Conflicts.erase(aId);
@@ -401,6 +425,7 @@ struct View
     void NewSave() noexcept
     {
         Reset();
+        RollbackAhead.clear();
         Warned.clear();
         Notified.clear();
     }

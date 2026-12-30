@@ -65,6 +65,7 @@ private:
     void LeaveSync() noexcept;
     bool UpdateShared(double aDelta) noexcept;
     void Publish() noexcept;
+    void SummarizeRollback() noexcept;
     void CatchUp() noexcept;
     bool BeginAutomatic(TESQuest* apQuest, const QuestSync::Listing& acEntry, const QuestSync::Difference& acDiff) noexcept;
     bool WaitForCatchUp(TESQuest* apQuest, HeldStages& aHeld) noexcept;

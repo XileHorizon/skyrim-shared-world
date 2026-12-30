@@ -95,6 +95,7 @@ void QuestService::BeginRun(TESQuest* apQuest) noexcept
     m_observed.erase(id);
     m_repaired.erase(id);
     m_view.Conflicts.erase(id);
+    m_view.RollbackAhead.erase(id);
     m_view.Warned.erase(id);
     m_view.Notified.erase(id);
     m_inherited.erase(id);

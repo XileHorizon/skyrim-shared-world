@@ -649,7 +649,7 @@ TEST_CASE("One load, reconnect and owner rollback gate quest epochs and memory t
     // Load: revoke before discovery. No quest Hello until the new memory reply.
     const uint32_t previous = guest.Nonce;
     REQUIRE_FALSE(guest.QuestNonce(true));
-    guest.Reset(true);
+    guest.Reset();
     view.NewSave();
     WorldMemoryRequest loading;
     loading.Kind = WorldMemoryRequest::Type::Loading;
@@ -689,14 +689,14 @@ TEST_CASE("One load, reconnect and owner rollback gate quest epochs and memory t
     REQUIRE(decoded.Nonce == guest.Nonce);
     REQUIRE(decoded.Data == reply.Data);
 
-    // The guest has already passed the owner's quest stage. Never apply a
-    // second quest's otherwise safe suffix, a stale live queue or per-quest notices.
+    // The guest is ahead on one quest and behind on another. Re-check
+    // authority, never rewind or publish guest history, and allow safe catch-up.
     namespace fs = std::filesystem;
     const auto dir = fs::temp_directory_path() / ("shared-load-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     REQUIRE(fs::create_directory(dir));
     REQUIRE(checks.Read(dir, ledger, 20, false, 3) == Result::kNormal);
     REQUIRE(ledger.RecordDeath({"sample.esp", 42}, ""));
-    owner.Reset(true);
+    owner.Reset();
     authority.Confirmed = false;
     view.Reset();
     guest.Snapshot(false, {}, {});
@@ -711,30 +711,50 @@ TEST_CASE("One load, reconnect and owner rollback gate quest epochs and memory t
     owner.Snapshot(true, {}, {42});
     guest.Snapshot(true, {}, {42});
     REQUIRE(authority.CanPublish(1, owner.Active));
-    int notices = 0;
+    guest.RollbackNotice = true;
+    REQUIRE(guest.QuestNonce() == reply.Nonce);
     view.Reset(4);
     reply.Data.Epoch = 4;
     reply.Data.Quests.push_back({GameId(0, 81), 20, true, false, false, {10, 20}});
     const QuestProgress ahead{GameId(0, 80), 30, true, false, false, {10, 20, 30}};
     const QuestProgress behind{GameId(0, 81), 10, true, false, false, {10}};
-    REQUIRE(Compare(reply.Data.Quests.front(), ahead, true).Type == Kind::Conflict);
-    REQUIRE(Compare(reply.Data.Quests.back(), behind, true).Automatic());
-    for (int i = 0; i < 3; ++i)
+    int notices = 0;
+    for (int i = 0; i < 4; ++i)
     {
-        notices += guest.HoldAfterRollback(true);
         deliver(guest.Nonce);
+        REQUIRE(view.Received);
+        REQUIRE_FALSE(AcceptSnapshot(authority.CanPublish(2, guest.Active), view.Epoch, reply.Data));
+        if (guest.ConsumeRollbackNotice())
+        {
+            ++notices;
+            for (const auto& local : {ahead, behind})
+                if (View::Ahead(view.Find(local.Id), local))
+                    view.RollbackAhead.insert(local.Id.BaseId);
+            REQUIRE(view.RollbackAhead.size() == 1);
+        }
+        const auto& earlier = *view.Find(ahead.Id);
+        const auto conflict = Compare(earlier, ahead, true);
+        REQUIRE(conflict.Type == Kind::Conflict);
+        REQUIRE_FALSE(conflict.Automatic());
+        REQUIRE(view.Settling(80, conflict.Type, earlier, ahead)); // no individual warning, even after 180 s
+        const auto suffix = Compare(*view.Find(behind.Id), behind, true);
+        REQUIRE(suffix.Automatic());
+        REQUIRE(suffix.Missing == Stages{20});
+        view.ActiveSeconds += 90.;
     }
     REQUIRE(notices == 1);
-    REQUIRE_FALSE(view.Received);
-    REQUIRE_FALSE(guest.QuestNonce());
-    guest.Reset();
-    guest.Hello = true;
-    guest.Snapshot(true, {}, {42});
-    REQUIRE_FALSE(guest.QuestNonce()); // reconnect does not discharge the hold
-    guest.Reset(true);
-    guest.Hello = true;
-    guest.Snapshot(true, {}, {42});
+    REQUIRE(View::Ahead(nullptr, ahead)); // save before quest start
+    REQUIRE_FALSE(View::Ahead(nullptr, QuestProgress{}));
+    REQUIRE_FALSE(View::Ahead(&ahead, ahead));
+    QuestProgress noDone{ahead.Id, 30, true, false, false, {10}};
+    QuestProgress branch{ahead.Id, 10, true, false, false, {10, 40}};
+    REQUIRE(View::Ahead(&branch, noDone));
+    REQUIRE(Compare(branch, noDone, true).Type == Kind::Conflict);
+    REQUIRE_FALSE(view.Settling(80, Kind::Match, ahead, ahead));
+    REQUIRE(view.RollbackAhead.empty());
+    join(guest);
     REQUIRE(guest.QuestNonce());
+    REQUIRE_FALSE(guest.ConsumeRollbackNotice());
     fs::remove_all(dir);
 }
 
@@ -818,4 +838,73 @@ TEST_CASE("Save load reopens stopped and previously relayed stages even during a
     REQUIRE(party.Accept(running, 20, false, false));
     REQUIRE(party.Accept(stopped, 20, false, false));
     REQUIRE_FALSE(party.Accept(stopped, 20, false, false));
+}
+
+#include <HearthfireState.h>
+
+TEST_CASE("One minute and one hour of real play at default timescale both cross the game-minute margin", "[quest][worldmemory][hearthfire]")
+{
+    namespace fs = std::filesystem;
+    using Result = WorldMemoryState::ClockResult;
+    const auto dir = fs::temp_directory_path() / ("reload-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    REQUIRE(fs::create_directory(dir));
+    for (double seconds : {60., 3600.})
+    {
+        CAPTURE(seconds);
+        WorldMemoryState ledger;
+        WorldStore::ClockCheck checks;
+        REQUIRE(ledger.Bind(123));
+        REQUIRE(checks.Read(dir, ledger, 10., true, 3) == Result::kNormal);
+        const WorldMemoryState::Key early{"sample.esp", 42}, recent{"sample.esp", 43};
+        REQUIRE(ledger.RecordDeath(early, ""));
+        REQUIRE(checks.Read(dir, ledger, 20., false, 3) == Result::kNormal);
+        REQUIRE(ledger.RecordDeath(recent, ""));
+        HearthfireState plots;
+        HearthfirePayload layout{HearthfireKind::State, 0, "Owner", {0x802, 0x307B}, 1};
+        REQUIRE(plots.Update("Owner", layout));
+        QuestRelay relay;
+        const GameId quest(0, 42);
+        REQUIRE(relay.Accept(quest, 20, false, false));
+
+        ledger.OwnerLeft();
+        relay.Reset(); // Loading, before the new Hello
+        const double loaded = 20. - seconds * 20. / 86400.;
+        REQUIRE(checks.Read(dir, ledger, float(loaded + 2. * 20. / 86400.), true, 3) == Result::kUnconfirmed);
+        REQUIRE(ledger.IsDead(recent));
+        REQUIRE(relay.Accept(quest, 20, false, false)); // owner re-reaches stage while checking
+        REQUIRE(checks.Read(dir, ledger, float(loaded + 5. * 20. / 86400.), false, 3) == Result::kRolledBack);
+        REQUIRE(ledger.IsDead(early));
+        REQUIRE_FALSE(ledger.IsDead(recent));
+        layout.Built.clear();
+        REQUIRE(plots.Update("Owner", layout));
+        REQUIRE(plots.Snapshot(0, 1) == layout);
+
+        // The guest's completed stages are comparison data, not a backlog.
+        const QuestProgress guest{quest, 30, true, false, false, {10, 20, 30}};
+        const QuestProgress owner{quest, 20, true, false, false, {10, 20}};
+        REQUIRE(Compare(owner, guest, true).Type == Kind::Conflict);
+        REQUIRE(Contains(guest, 20));
+        REQUIRE(relay.Accept(quest, 30, false, false)); // owner replays; guest already reached it
+        REQUIRE(Contains(guest, 30));
+        REQUIRE(relay.Accept(quest, 40, false, false)); // newly reached guest stage
+    }
+    fs::remove_all(dir);
+}
+
+TEST_CASE("Clock and death boundaries are strict game minutes, not wall minutes", "[worldmemory]")
+{
+    using Result = WorldMemoryState::ClockResult;
+    WorldMemoryState ledger;
+    const double margin = WorldMemoryState::kMargin;
+    REQUIRE(margin == 60. / 86400.);
+    REQUIRE(ledger.OwnerClock(1., true) == Result::kNormal);
+    REQUIRE(ledger.OwnerClock(2., false) == Result::kNormal);
+    REQUIRE(ledger.RecordDeath({"sample.esp", 42}, ""));
+    REQUIRE(ledger.OwnerClock(2. - margin, true) == Result::kNormal);
+    REQUIRE(ledger.OwnerClock(2. - 2. * margin, true) == Result::kUnconfirmed);
+    REQUIRE(ledger.OwnerClock(2. - margin, false) == Result::kNormal);
+    REQUIRE(ledger.IsDead({"sample.esp", 42}));
+    ledger.RollBackTo(2. - margin);
+    REQUIRE(ledger.IsDead({"sample.esp", 42}));
+    REQUIRE(ledger.OwnerClock(1. - 2. * margin, true) == Result::kRefused);
 }

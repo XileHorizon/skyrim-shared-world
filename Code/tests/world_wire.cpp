@@ -40,9 +40,9 @@ TEST_CASE("World memory packets are atomic, bounded and nonce-bound", "[worldmem
     msg.Note = "Check";
     REQUIRE(msg.Valid());
     CheckWire(msg);
-    msg.HoldQuests = true;
+    msg.OwnerRolledBack = true;
     CheckWire(msg);
-    msg.HoldQuests = false;
+    msg.OwnerRolledBack = false;
     msg.Undone.resize(16385);
     CheckWire(msg);
     msg.Undone.clear();
