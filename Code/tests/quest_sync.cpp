@@ -309,3 +309,43 @@ TEST_CASE("Stage zero is not evidence of a start or a done stage", "[quest]")
     local.Done.push_back(0);
     REQUIRE(Compare(owner, local, true).Automatic());
 }
+
+TEST_CASE("An engine start that jumps ahead needs a separate gap confirmation", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 30, true, false, false, {10, 20, 30}};
+    QuestProgress local{owner.Id, 20, true, false, false, {20}};
+    auto diff = Compare(owner, local, true);
+    REQUIRE(diff.Type == Kind::Gap);
+    Repair job{owner, diff.Missing, true};
+    REQUIRE_FALSE(job.ValidFor(owner, diff));
+    job.ConfirmedGap = true;
+    REQUIRE(job.ValidFor(owner, diff));
+}
+
+TEST_CASE("A stale stage on reconnect cannot discard the next live stage or its stop", "[quest]")
+{
+    LiveQueue held;
+    held.Stages = {20, 40};
+    held.StopAfter = true;
+    REQUIRE_FALSE(held.SkipStaleHead(30));
+    held.Detached = true;
+    REQUIRE(held.SkipStaleHead(30));
+    REQUIRE_FALSE(held.SkipStaleHead(30));
+    REQUIRE(held.Stages == Stages{40});
+    REQUIRE(held.StopAfter);
+}
+
+TEST_CASE("Party broadcasts refresh the snapshot but notices are per guest and save", "[quest]")
+{
+    View guest, other;
+    guest.Reset(1);
+    REQUIRE(guest.Warned.insert(5).second);
+    REQUIRE(guest.Notified.insert(6).second);
+    guest.Reset(2);
+    REQUIRE_FALSE(guest.Warned.insert(5).second);
+    REQUIRE_FALSE(guest.Notified.insert(6).second);
+    REQUIRE(other.Warned.insert(5).second);
+    guest.NewSave();
+    REQUIRE(guest.Warned.insert(5).second);
+    REQUIRE(guest.Notified.insert(6).second);
+}

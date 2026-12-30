@@ -149,6 +149,7 @@ struct Repair
     // A live stage or another script overtaking us invalidates the plan.
     // In particular it must not turn a forward repair into an unconfirmed gap.
     QuestProgress Before{};
+    bool ConfirmedGap{};
 
     bool Unchanged(const QuestProgress& acNow) const noexcept
     {
@@ -182,6 +183,10 @@ struct Repair
     {
         if (Owner != acOwner || acDiff.Type == Kind::Conflict || acDiff.NeverStarted != Start)
             return false;
+        // Starting a never-played quest may itself set stages. Only a
+        // confirmed gap or our own ordered suffix may go below them.
+        if (acDiff.Type == Kind::Gap && !Last && !ConfirmedGap)
+            return false;
         for (uint16_t stage : acDiff.Missing)
             if (!Single && std::find(Remaining.begin(), Remaining.end(), stage) == Remaining.end())
                 return false;
@@ -199,6 +204,16 @@ struct LiveQueue
     bool Detached{};
     double FragmentSeconds{};
     double SceneSeconds{};
+
+    bool SkipStaleHead(uint16_t aCurrent) noexcept
+    {
+        if (!Detached || Stages.empty() || Stages.front() > aCurrent)
+            return false;
+        // A later stage and the stop behind it are still real live events.
+        Stages.erase(Stages.begin());
+        SceneSeconds = 0.;
+        return true;
+    }
 
     // Count active game frames, not wall time spent loading or disconnected.
     // The item list is an upper bound: conditional entries may never report.
@@ -245,6 +260,18 @@ struct View
     bool Publisher{};
     bool Received{};
     size_t Cursor{};
+
+    // Notifications belong to a loaded save, not a network epoch. Another
+    // guest joining or loading a save must not show every warning again.
+    TiltedPhoques::Set<uint32_t> Warned{};
+    TiltedPhoques::Set<uint32_t> Notified{};
+
+    void NewSave() noexcept
+    {
+        Reset();
+        Warned.clear();
+        Notified.clear();
+    }
 
     const QuestProgress* Find(GameId aId) const noexcept
     {

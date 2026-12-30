@@ -6,6 +6,7 @@
 #include <Structs/QuestCommand.h>
 #include <atomic>
 #include <chrono>
+#include <string>
 
 struct NotifyQuestSync;
 
@@ -72,6 +73,7 @@ private:
     bool Finished(TESQuest* apQuest) noexcept;
     void BeginRun(TESQuest* apQuest) noexcept;
     void AdvanceRepair() noexcept;
+    static std::string QuestName(TESQuest* apQuest);
     void Reply(const std::string& acMessage) noexcept;
     void Review(TESQuest* apQuest, const QuestSync::Difference& acDiff, const char* acReason) noexcept;
     void OnConnected(const ConnectedEvent&) noexcept;
@@ -104,8 +106,6 @@ private:
     QuestSync::View m_view{};
     Map<uint32_t, Vector<uint16_t>> m_observed{};
     TiltedPhoques::Set<uint32_t> m_stopped{};
-    TiltedPhoques::Set<uint32_t> m_warned{};
-    TiltedPhoques::Set<uint32_t> m_notified{};
     TiltedPhoques::Set<uint32_t> m_inherited{};
     Map<uint32_t, TiltedPhoques::Set<uint16_t>> m_repaired{};
     Vector<QuestSync::Listing> m_list{};

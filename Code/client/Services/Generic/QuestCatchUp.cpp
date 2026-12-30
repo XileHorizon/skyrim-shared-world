@@ -40,14 +40,6 @@ const char* Busy(TESQuest* apQuest = nullptr) noexcept
     return nullptr;
 }
 
-std::string Name(TESQuest* apQuest)
-{
-    const char* pName = apQuest->fullName.value.AsAscii();
-    if (!pName || !*pName)
-        pName = apQuest->idName.AsAscii();
-    return pName && *pName ? std::string(pName) : fmt::format("Quest {:X}", apQuest->formID);
-}
-
 std::string Numbers(const QuestSync::Stages& acStages)
 {
     std::string text;
@@ -63,6 +55,14 @@ const char* Label(QuestSync::Kind aType)
     return aType == QuestSync::Kind::Gap ? "gap" : "conflict";
 }
 } // namespace
+
+std::string QuestService::QuestName(TESQuest* apQuest)
+{
+    const char* pName = apQuest->fullName.value.AsAscii();
+    if (!pName || !*pName)
+        pName = apQuest->idName.AsAscii();
+    return pName && *pName ? std::string(pName) : fmt::format("Quest {:X}", apQuest->formID);
+}
 
 QuestProgress QuestService::ReadProgress(TESQuest* apQuest, GameId aId) noexcept
 {
@@ -165,8 +165,7 @@ bool QuestService::UpdateShared(double aDelta) noexcept
         m_heldStages.clear();
         m_stopped.clear();
         m_observed.clear();
-        m_warned.clear();
-        m_notified.clear();
+        m_view.NewSave();
         m_inherited.clear();
         m_lastUnplayed = 0;
         m_repaired.clear();
@@ -277,12 +276,12 @@ void QuestService::Reply(const std::string& acMessage) noexcept
 
 void QuestService::Review(TESQuest* apQuest, const QuestSync::Difference& acDiff, const char* acReason) noexcept
 {
-    if (!m_warned.insert(apQuest->formID).second)
+    if (!m_view.Warned.insert(apQuest->formID).second)
         return;
 
     ++m_unsafe;
     spdlog::warn("[QuestSync] review quest={:X} missing=[{}] reason={}", apQuest->formID, Numbers(acDiff.Missing), acReason);
-    Reply(fmt::format("{}: {}. Use !quests to review.", Name(apQuest), acReason));
+    Reply(fmt::format("{}: {}. Use !quests to review.", QuestName(apQuest), acReason));
 }
 
 void QuestService::CatchUp() noexcept
@@ -313,6 +312,12 @@ void QuestService::CatchUp() noexcept
         }
         if (Busy(pQuest))
             continue; // Never force historical replay through a scene. Retry on the next snapshot.
+        const auto attempts = m_repaired.find(pQuest->formID);
+        if (attempts != m_repaired.end() && attempts->second.contains(diff.Missing.front()))
+        {
+            Review(pQuest, diff, "stage already attempted");
+            continue;
+        }
         m_repairId = pQuest->formID;
         m_job = {owner, diff.Missing};
         m_job.Before = local;
@@ -356,7 +361,7 @@ void QuestService::HandleCommand(QuestSync::Command aCommand) noexcept
             if (!diff.Listed())
                 continue;
             m_list.push_back(std::move(entry));
-            Reply(fmt::format("{}. {} ({}) missing: {}", m_list.size(), Name(pQuest), Label(diff.Type), Numbers(diff.Missing)));
+            Reply(fmt::format("{}. {} ({}) missing: {}", m_list.size(), QuestName(pQuest), Label(diff.Type), Numbers(diff.Missing)));
         }
         if (m_list.empty())
             Reply("No active quest differences.");
@@ -388,12 +393,13 @@ void QuestService::HandleCommand(QuestSync::Command aCommand) noexcept
         return Reply("Not confirmed, conflicting, changed, or not missing here. Check !quests.");
     if (choice == Choice::Ask)
         return Reply(fmt::format("{}: run {}? Earlier scripts may move NPCs or restart scenes. Confirm: !questfix {} yes",
-                                 Name(pQuest), Numbers(stages), aCommand.Number));
+                                 QuestName(pQuest), Numbers(stages), aCommand.Number));
 
-    Reply(fmt::format("{}: queued stages {}.", Name(pQuest), Numbers(stages)));
+    Reply(fmt::format("{}: queued stages {}.", QuestName(pQuest), Numbers(stages)));
     m_repairId = pQuest->formID;
     m_job = {*pOwner, std::move(stages), true, diff.NeverStarted, single};
     m_job.Before = now.Local;
+    m_job.ConfirmedGap = diff.Type == Kind::Gap;
 }
 
 void QuestService::AdvanceRepair() noexcept
@@ -425,7 +431,7 @@ void QuestService::AdvanceRepair() noexcept
             return;
         spdlog::warn("[QuestSync] deferred quest={:X} scene still busy after 120s", id);
         if (m_job.Manual)
-            Reply(fmt::format("{}: still busy. Check !quests later.", Name(pQuest)));
+            Reply(fmt::format("{}: still busy. Check !quests later.", QuestName(pQuest)));
         return end();
     }
 
@@ -435,7 +441,7 @@ void QuestService::AdvanceRepair() noexcept
     {
         spdlog::warn("[QuestSync] interrupted quest={:X} reason={}", id, acReason);
         if (m_job.Manual)
-            Reply(fmt::format("{}: {}. Check !quests.", Name(pQuest), acReason));
+            Reply(fmt::format("{}: {}. Check !quests.", QuestName(pQuest), acReason));
         else
             Review(pQuest, diff, acReason);
         end();
@@ -459,6 +465,7 @@ void QuestService::AdvanceRepair() noexcept
                 if (!pQuest->IsEnabled() || m_stopped.contains(id))
                     return abortRepair("quest stopped before completion");
                 pQuest->SetCompleted(false);
+                m_inherited.erase(id); // This completion was explicitly requested for this run.
                 spdlog::info("[QuestSync] complete quest={:X} epoch={}", id, m_view.Epoch);
                 if (!Finished(pQuest))
                     return abortRepair("game did not confirm completion");
@@ -474,8 +481,8 @@ void QuestService::AdvanceRepair() noexcept
                     return abortRepair("game did not confirm stop");
             }
         }
-        if (m_notified.insert(id).second || m_job.Manual)
-            Reply(fmt::format("{}: {}.", Name(pQuest), m_job.Single ? "selected stage applied" : "caught up"));
+        if (m_view.Notified.insert(id).second || m_job.Manual)
+            Reply(fmt::format("{}: {}.", QuestName(pQuest), m_job.Single ? "selected stage applied" : "caught up"));
         return end();
     }
 
@@ -490,6 +497,15 @@ void QuestService::AdvanceRepair() noexcept
         BeginRun(pQuest);
         m_job.Start = false;
         m_job.Before = ReadProgress(pQuest, pOwner->Id);
+        // The quest may set its own initial stages while starting. Their
+        // callbacks are queued on the runner just like ScriptSetStage's.
+        for (uint16_t initial : m_job.Before.Done)
+        {
+            m_repaired[id].insert(initial);
+            const uint32_t items = pQuest->GetStageItemCount(initial);
+            if (items)
+                m_heldStages[id].Track(initial, items);
+        }
         std::erase_if(m_job.Remaining, [&](uint16_t stage) { return Contains(m_job.Before, stage); });
         m_job.Pause = .5;
         spdlog::info("[QuestSync] manual start quest={:X} epoch={}", id, m_view.Epoch);

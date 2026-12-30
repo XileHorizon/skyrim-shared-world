@@ -21,7 +21,6 @@
 
 #include <Messages/NotifyQuestSync.h>
 #include <Messages/RequestQuestUpdate.h>
-#include <Utils.h>
 #include <Messages/NotifyQuestUpdate.h>
 
 static TESQuest* FindQuestByNameId(const String& name)
@@ -75,8 +74,7 @@ void QuestService::OnConnected(const ConnectedEvent&) noexcept
         m_heldStages.clear();
         m_observed.clear();
         m_stopped.clear();
-        m_warned.clear();
-        m_notified.clear();
+        m_view.NewSave();
         m_inherited.clear();
         m_repaired.clear();
     }
@@ -96,8 +94,8 @@ void QuestService::BeginRun(TESQuest* apQuest) noexcept
     m_stopped.erase(id);
     m_observed.erase(id);
     m_repaired.erase(id);
-    m_warned.erase(id);
-    m_notified.erase(id);
+    m_view.Warned.erase(id);
+    m_view.Notified.erase(id);
     m_inherited.erase(id);
     if (QuestSync::InheritedCompletion(apQuest->flags & TESQuest::RunOnce, !apQuest->IsStopped(),
                                        apQuest->flags & TESQuest::Completed, apQuest->flags & TESQuest::Failed))
@@ -166,17 +164,12 @@ void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
             }
 
             const uint16_t stage = pHeld->Stages.front();
-            if (pHeld->Detached)
+            if (pHeld->SkipStaleHead(pQuest->currentStage))
             {
-                // Same loaded game, still going forward: these are live events we actually
-                // observed, not unknown historical stages from a snapshot.
-                if (stage <= pQuest->currentStage)
-                {
-                    spdlog::warn("[QuestSync] manual review quest={:X} held stage={} unsafe after reconnect", questFormId, stage);
-                    Utils::ShowHudMessage("Quest sync: interrupted quest needs review. See the client log.");
-                    m_heldStages.erase(questFormId);
-                    continue;
-                }
+                spdlog::warn("[QuestSync] manual review quest={:X} held stage={} unsafe after reconnect", questFormId, stage);
+                if (m_view.Warned.insert(questFormId).second)
+                    Reply(fmt::format("{}: interrupted quest stage needs review. See the client log.", QuestName(pQuest)));
+                continue;
             }
             if (IsCheckedByPlayingScene(pQuest, stage))
             {
@@ -341,9 +334,15 @@ BSTEventResult QuestService::OnEvent(const TESQuestStageEvent* apEvent, const Ev
             [this, formId = apEvent->formId, stageId = apEvent->stageId, type = pQuest->type,
              session = m_session.load(), stopped = m_shared && pQuest->IsStopped()]()
             {
-                if (m_shared && (session != m_session || m_loaded || stopped || m_stopped.contains(formId) ||
-                                 m_repairId == formId || (m_repaired.contains(formId) && m_repaired.find(formId)->second.contains(stageId)) || !m_world.GetPartyService().IsInParty()))
-                    return;
+                if (m_shared)
+                {
+                    const auto repaired = m_repaired.find(formId);
+                    if (session != m_session || m_loaded || stopped || m_stopped.contains(formId) ||
+                        !m_world.GetPartyService().IsInParty() ||
+                        (repaired != m_repaired.end() && repaired->second.contains(stageId)) ||
+                        (m_repairId == formId && (m_heldStages.contains(formId) || QuestSync::Contains(m_job.Owner, stageId))))
+                        return;
+                }
                 GameId Id;
                 auto& modSys = m_world.GetModSystem();
                 if (modSys.GetServerModId(formId, Id))
@@ -645,6 +644,8 @@ HeldStages* QuestService::GetHeldStages(uint32_t aQuestFormId, TESQuest* apQuest
             return true;
         });
 
+    if (held.Stages.empty())
+        held.Detached = false;
     if (held.Idle() && !held.StopAfter)
     {
         m_heldStages.erase(it);
