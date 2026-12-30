@@ -27,7 +27,10 @@ WorldMemoryState::ClockResult WorldMemoryState::OwnerClock(const double aDays, c
         m_paused = true;
         return ClockResult::kRefused;
     }
-    if (aDays < m_clock - kMargin)
+    const bool older = aDays < m_clock - kMargin;
+    // In the server's preview phase, even a jump back to the present must
+    // settle before we release the pending list. No commit is needed on recovery.
+    if (older || (!aCommit && m_paused))
     {
         // The game's clock can read oddly for a moment while a save loads: believe it when it says so twice.
         m_paused = true;
@@ -35,16 +38,19 @@ WorldMemoryState::ClockResult WorldMemoryState::OwnerClock(const double aDays, c
         if (aNewSession || m_low < 0.0 || aElapsedSeconds < 1 || aElapsedSeconds > 12 ||
             aDays < m_low || aDays - m_low > (60 * aElapsedSeconds + 6) / 86400)
         {
-            m_low = std::max(m_first, aDays);
+            m_low = aDays;
             return ClockResult::kUnconfirmed;
         }
+    }
+    if (older)
+    {
         // The server verifies a durable backup between preview and commit.
         if (!aCommit)
             return ClockResult::kRolledBack;
         m_paused = false;
-        RollBackTo(m_low);
+        RollBackTo(std::max(m_first, m_low));
         m_clock = std::max(m_first, aDays);
-        m_sessionStart = m_low;
+        m_sessionStart = std::max(m_first, m_low);
         m_low = -1.0;
         return ClockResult::kRolledBack;
     }

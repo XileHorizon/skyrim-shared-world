@@ -178,20 +178,12 @@ void WorldMemoryService::HandleClock(Player& aPlayer, const WorldMemoryRequest& 
     const bool fresh = aHello || !m_owner.Confirmed;
     m_ambiguous = false;
     m_owner.Confirmed = true;
-    auto result = m_state.OwnerClock(acMessage.Clock, fresh, elapsed, false);
-    if (result == State::ClockResult::kRolledBack)
+    const bool failed = m_check.BackupFailed;
+    const auto result = m_check.Read(m_root, m_state, acMessage.Clock, fresh, elapsed);
+    if (m_check.BackupFailed && (!failed || aHello))
     {
-        if (!WorldFiles::Backup(m_root / kBackups, m_state.ToText(), "before-rollback"))
-        {
-            if (!m_backupFailed)
-                Broadcast("Backup failed. World memory paused; rollback not applied.");
-            m_backupFailed = true;
-            // Require a fresh pair after a failed attempt.
-            m_owner.Confirmed = false;
-            return;
-        }
-        m_backupFailed = false;
-        m_state.OwnerClock(acMessage.Clock, false, elapsed);
+        Broadcast("Backup failed. World memory paused; rollback not applied.");
+        return;
     }
     if (!m_state.IsPaused())
     {

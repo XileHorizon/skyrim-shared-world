@@ -26,6 +26,36 @@ struct Writes
     }
 };
 
+// Preview leaves a potential rollback paused. Only a verified backup
+// authorizes the commit, and a failed attempt starts a new pair of samples.
+struct ClockCheck
+{
+    bool BackupFailed{};
+
+    WorldMemoryState::ClockResult Read(const fs::path& acRoot, WorldMemoryState& aState, double aDays, bool aFresh, double aElapsed)
+    {
+        using Result = WorldMemoryState::ClockResult;
+        const auto result = aState.OwnerClock(aDays, aFresh || m_restart, aElapsed, false);
+        m_restart = false;
+        if (result != Result::kRolledBack)
+        {
+            if (result == Result::kNormal)
+                BackupFailed = false;
+            return result;
+        }
+        BackupFailed = !WorldFiles::Backup(acRoot / kBackups, aState.ToText(), "before-rollback");
+        if (BackupFailed)
+        {
+            m_restart = true;
+            return Result::kUnconfirmed;
+        }
+        return aState.OwnerClock(aDays, false, aElapsed);
+    }
+
+private:
+    bool m_restart{};
+};
+
 enum class RestoreResult { Missing, Pending, Applied, Unconsumed };
 
 inline RestoreResult Restore(const fs::path& acRoot, WorldMemoryState& aState, Writes& aWrites) noexcept

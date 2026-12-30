@@ -44,7 +44,7 @@ private:
     WorldStore::Writes m_writes;
     bool m_restorePending{};
     bool m_ambiguous{};
-    bool m_backupFailed{};
+    WorldStore::ClockCheck m_check;
     uint64_t m_lastReading{};
     uint64_t m_lastCheck{};
 

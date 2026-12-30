@@ -209,3 +209,40 @@ TEST_CASE("World restore transaction retains requests and retries failed writes"
     REQUIRE(bytes == state.ToText());
     REQUIRE(Restore(root, state, writes) == R::Missing);
 }
+
+TEST_CASE("Rollback stays pending across a clock rebound or a failed backup", "[worldfiles][worldmemory]")
+{
+    using namespace WorldStore;
+    using Result = WorldMemoryState::ClockResult;
+    Scratch scratch;
+    const auto& root = scratch.Dir;
+    ClockCheck check;
+    WorldMemoryState state;
+    REQUIRE(state.Bind(77));
+    const auto sample = [&](double day) { return check.Read(root, state, day, false, 3); };
+    REQUIRE(sample(10) == Result::kNormal);
+    REQUIRE(sample(20) == Result::kNormal);
+    REQUIRE(state.RecordDeath({"test.esp", 42}, ""));
+    REQUIRE(sample(12) == Result::kUnconfirmed);
+    REQUIRE(sample(21) == Result::kUnconfirmed);
+    REQUIRE(state.IsPaused());
+    REQUIRE_FALSE(state.RecordDeath({"test.esp", 43}, ""));
+    REQUIRE(sample(21.001) == Result::kNormal);
+    REQUIRE_FALSE(state.IsPaused());
+    const auto before = state.ToText();
+    REQUIRE(Write(root / kBackups, "blocked"));
+    REQUIRE(sample(12) == Result::kUnconfirmed);
+    REQUIRE(sample(12.001) == Result::kUnconfirmed);
+    REQUIRE(check.BackupFailed);
+    REQUIRE(state.IsPaused());
+    REQUIRE(state.ToText() == before);
+    REQUIRE(fs::remove(root / kBackups));
+    REQUIRE(sample(12.002) == Result::kUnconfirmed);
+    REQUIRE(sample(12.003) == Result::kRolledBack);
+    REQUIRE_FALSE(check.BackupFailed);
+    REQUIRE_FALSE(state.IsDead({"test.esp", 42}));
+    std::string saved;
+    REQUIRE(Read(fs::directory_iterator(root / kBackups)->path(), saved) == Status::Ok);
+    REQUIRE(saved == before);
+    REQUIRE_FALSE(WorldFiles::Detail::BackupNumber("world-memory-0000000001-20200101-000000-manual.txt"));
+}

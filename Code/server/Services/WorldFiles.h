@@ -139,7 +139,7 @@ inline bool Publish(const fs::path& acPath, const std::string& acText, bool aRep
 
 inline bool ValidReason(std::string_view aReason) noexcept
 {
-    return !aReason.empty() && aReason.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == std::string_view::npos;
+    return aReason == "before-rollback" || aReason == "before-restore";
 }
 
 // world-memory-0000000001-YYYYMMDD-HHMMSS-reason.txt. The sequence is independent
