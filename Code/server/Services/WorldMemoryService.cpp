@@ -103,6 +103,11 @@ void WorldMemoryService::OnRequest(const PacketEvent<WorldMemoryRequest>& acPack
     {
         if (m_players.contains(id) && msg.Nonce <= m_players.at(id))
             return;
+        // The first replayed stage can arrive before a fresh Hello, or
+        // while the ledger is already paused and no quest epoch changes.
+        if (QuestService::Enabled())
+            if (auto* pParty = m_world.GetPartyService().GetPlayerParty(&player))
+                pParty->Relay.Reset();
         m_players.erase(id);
         m_heldGuests.erase(id);
         if (m_owner.Sole(id))

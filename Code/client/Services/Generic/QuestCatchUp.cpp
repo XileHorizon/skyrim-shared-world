@@ -163,6 +163,15 @@ void QuestService::OnSync(const NotifyQuestSync& acMessage) noexcept
     }
 }
 
+bool QuestService::LiveReady(uint32_t aSession) const noexcept
+{
+    auto* pPlayer = PlayerCharacter::Get();
+    auto* pUI = UI::Get();
+    const bool loading = m_loaded || !pPlayer || !pPlayer->parentCell || !pUI ||
+                         pUI->GetMenuOpen(BSFixedString("Loading Menu")) || pUI->GetMenuOpen(BSFixedString("Main Menu"));
+    return QuestSync::LiveReady(m_world.GetTransport().IsOnline(), m_world.GetPartyService().IsInParty(), loading, aSession, m_session.load());
+}
+
 bool QuestService::UpdateShared(double aDelta) noexcept
 {
     if (m_loaded.exchange(false))
@@ -180,43 +189,34 @@ bool QuestService::UpdateShared(double aDelta) noexcept
 
     auto& transport = m_world.GetTransport();
     auto& party = m_world.GetPartyService();
-    if (!transport.IsOnline() || !party.IsInParty())
-        return false;
-
-    // Memory sends Loading before discovery. Do not send quest Hello until
-    // the matching memory Hello has received Active, even on reconnect.
-    const uint32_t nonce = m_world.GetWorldMemoryService().QuestNonce();
-    if (!nonce)
-    {
-        if (m_questNonce)
-            LeaveSync();
-        return false;
-    }
-    if (m_questNonce != nonce)
-    {
-        ResetView();
-        QuestSyncRequest hello;
-        hello.Data.Kind = SyncType::Hello;
-        hello.Data.Epoch = nonce;
-        if (!transport.Send(hello))
-            return false;
-        m_questNonce = nonce;
-    }
-    if (!QuestReady())
-        return false;
-
-    auto* pPlayer = PlayerCharacter::Get();
-    auto* pUI = UI::Get();
-    if (!pPlayer || !pPlayer->parentCell || !pUI || pUI->GetMenuOpen(BSFixedString("Loading Menu")) ||
-        pUI->GetMenuOpen(BSFixedString("Main Menu")))
+    if (!LiveReady(m_session.load()))
     {
         m_readySince = {};
         return false;
     }
 
-    // World::Update supplies wall seconds per frame. Exclude paused menus, and
-    // cap the first frame after a stall (e.g. loading without any frame ticks).
-    m_frameSeconds = pUI->numPausesGame ? 0. : std::clamp(aDelta, 0., 0.25);
+    // Always tick live queues, including during identity and storage failures.
+    m_frameSeconds = UI::Get()->numPausesGame ? 0. : std::clamp(aDelta, 0., 0.25);
+    const uint32_t nonce = m_world.GetWorldMemoryService().QuestNonce();
+    if (m_questNonce != nonce)
+    {
+        // Revoke historical work without invalidating queued live events,
+        // detaching held stages or incrementing the game session.
+        ResetView();
+        m_questNonce = 0;
+        m_applied = m_unsafe = 0;
+        if (nonce)
+        {
+            QuestSyncRequest hello;
+            hello.Data.Kind = SyncType::Hello;
+            hello.Data.Epoch = nonce;
+            if (transport.Send(hello))
+                m_questNonce = nonce;
+        }
+    }
+    if (!QuestReady())
+        return true;
+
     m_view.ActiveSeconds += m_frameSeconds;
     const auto now = Clock::now();
     if (m_readySince == Clock::time_point{})
@@ -362,7 +362,7 @@ bool QuestService::BeginAutomatic(TESQuest* apQuest, const QuestSync::Listing& a
 // waiting on an earlier live fragment. Do not wait another snapshot cycle.
 bool QuestService::WaitForCatchUp(TESQuest* apQuest, HeldStages& aHeld) noexcept
 {
-    if (m_world.GetPartyService().IsLeader())
+    if (!QuestReady() || m_world.GetPartyService().IsLeader())
         return false;
     if (!m_view.Received || m_repairId == apQuest->formID)
         return true;

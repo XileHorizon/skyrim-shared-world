@@ -454,6 +454,8 @@ void PartyService::BroadcastPartyInfo(uint32_t aPartyId) noexcept
         message.IsLeader = pPlayer->GetId() == party.LeaderPlayerId;
         pPlayer->Send(message);
     }
+    if (QuestService::Enabled())
+        party.Relay.Reset();
     m_world.GetQuestService().Reset(party);
 }
 

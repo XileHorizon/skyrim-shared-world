@@ -123,6 +123,7 @@ private:
     uint16_t m_unsafe{};
     double m_frameSeconds{};
     uint32_t m_questNonce{};
+    bool LiveReady(uint32_t aSession) const noexcept;
     bool QuestReady() const noexcept
     {
         return !m_loaded && m_view.Epoch && m_questNonce && m_questNonce == m_world.GetWorldMemoryService().QuestNonce();

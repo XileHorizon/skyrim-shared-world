@@ -12,6 +12,13 @@ inline bool AcceptSnapshot(bool aOwner, uint32_t aEpoch, const QuestSnapshot& ac
     return aOwner && aEpoch && acData.Epoch == aEpoch && acData.Kind == QuestSnapshot::Type::Snapshot && acData.Valid();
 }
 
+// Live events are scoped to the connection, party and loaded game, not
+// the snapshot epoch. A failed ledger must not close either direction.
+inline bool LiveReady(bool aOnline, bool aInParty, bool aLoading, uint32_t aQueued, uint32_t aCurrent) noexcept
+{
+    return aOnline && aInParty && !aLoading && aQueued == aCurrent;
+}
+
 // An event's direction is authoritative. The engine's flags can still describe
 // the previous state in the start/stop callback.
 inline bool SendStart(bool aStarted, bool aRunningNow, bool aFinished) noexcept
@@ -261,9 +268,9 @@ struct LiveQueue
 
     bool BlocksRepair() const noexcept { return !PendingItems.empty() || (!AfterRepair && (!Stages.empty() || StopAfter)); }
 
-    static bool ShouldDefer(bool aReceived, bool aRepairing, const Difference& acDiff) noexcept
+    static bool ShouldDefer(bool aVerifiedView, bool aReceived, bool aRepairing, const Difference& acDiff) noexcept
     {
-        return !aReceived || aRepairing || acDiff.Automatic();
+        return aVerifiedView && (!aReceived || aRepairing || acDiff.Automatic());
     }
 
     static constexpr double kDeferralLimit = 60.;

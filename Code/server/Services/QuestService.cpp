@@ -47,9 +47,7 @@ void QuestService::Reset(PartyService::Party& aParty) noexcept
     if (!++m_epoch)
         ++m_epoch;
     aParty.QuestEpoch = m_epoch;
-    aParty.QuestStages.clear();
     NotifyQuestSync reset;
-    aParty.StoppedQuests.clear();
     reset.Data.Epoch = aParty.QuestEpoch;
     for (Player* pMember : aParty.Members)
     {
@@ -127,24 +125,12 @@ void QuestService::OnQuestChanges(const PacketEvent<RequestQuestUpdate>& acMessa
                      __FUNCTION__, notify.Id.LogFormat(), notify.Stage, notify.Status, notify.ClientQuestType);
     }
 
-    if (Enabled() && pParty)
-    {
-        const auto& memory = m_world.ctx().at<WorldMemoryService>();
-        if (!pParty->QuestOpen || !memory.Verified(pParty->LeaderPlayerId) || !memory.ActiveNonce(pPlayer->GetId()))
-            return;
-        if (message.Status == RequestQuestUpdate::Stopped)
-        {
-            if (!pParty->StoppedQuests.insert(message.Id).second)
-                return;
-        }
-        else if (message.Status == RequestQuestUpdate::Started)
-            pParty->StoppedQuests.erase(message.Id);
-        else if (pParty->StoppedQuests.contains(message.Id))
-        {
-            spdlog::info("[QuestSync] ignored late stage {} after stop quest={:X}", message.Stage, message.Id.LogFormat());
-            return;
-        }
-    }
+    // Only snapshots need verified authority. Keep the ordinary live path
+    // open in both directions, even if the ledger cannot be read.
+    const bool shared = Enabled();
+    if (shared && pParty && !pParty->Relay.Accept(message.Id, message.Stage, message.Status == RequestQuestUpdate::Started,
+                                                   message.Status == RequestQuestUpdate::Stopped))
+        return;
 
     if (message.Status == RequestQuestUpdate::Started || message.Status == RequestQuestUpdate::StageUpdate)
     {
@@ -197,20 +183,9 @@ void QuestService::OnQuestChanges(const PacketEvent<RequestQuestUpdate>& acMessa
     if (!pParty)
         return;
 
-    // Party members' scripts often reach the same stage on their own, only relay it once
-    if (message.Status == RequestQuestUpdate::StageUpdate)
-    {
-        if (!pParty->QuestStages[message.Id].insert(message.Stage).second)
-        {
-            spdlog::debug("Dropped duplicate quest stage from player {}, quest: {:X}, stage: {}", pPlayer->GetId(), message.Id.LogFormat(), message.Stage);
-            return;
-        }
-    }
-    else
-    {
-        // A started quest has run none of its stages yet, a stopped one may run them again when restarted
-        pParty->QuestStages.erase(message.Id);
-    }
+    // Stock mode still updates the player's log before deduplicating stages.
+    if (!shared && !pParty->Relay.Accept(message.Id, message.Stage, message.Status != RequestQuestUpdate::StageUpdate, false))
+        return;
 
     GameServer::Get()->SendToParty(notify, partyComponent, acMessage.GetSender());
 }

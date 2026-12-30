@@ -485,7 +485,7 @@ TEST_CASE("A live 40 cannot overtake 20 and 30 before the first snapshot or whil
             view.Receive(snapshot);
         LiveQueue live;
         const auto diff = view.Received ? Compare(*view.Find(guest.Id), guest, true) : Difference{};
-        live.AfterRepair = LiveQueue::ShouldDefer(view.Received, false, diff);
+        live.AfterRepair = LiveQueue::ShouldDefer(true, view.Received, false, diff);
         REQUIRE(live.AfterRepair);
         live.Stages.push_back(40);
         REQUIRE_FALSE(live.ExpireDeferral(10));
@@ -508,7 +508,7 @@ TEST_CASE("A live 40 cannot overtake 20 and 30 before the first snapshot or whil
             REQUIRE(job.Reconcile(guest, extra));
         }
         REQUIRE(job.Remaining.empty());
-        REQUIRE_FALSE(LiveQueue::ShouldDefer(true, false, Compare(owner, guest, true)));
+        REQUIRE_FALSE(LiveQueue::ShouldDefer(true, true, false, Compare(owner, guest, true)));
         guest.Done.push_back(live.Stages.front());
         REQUIRE(guest.Done == Stages{10, 20, 30, 40});
     }
@@ -525,7 +525,7 @@ TEST_CASE("An itemless pause and extending owner snapshots keep the live tail or
     guest.Done.push_back(20);
     LiveQueue live;
     REQUIRE_FALSE(job.Ready(.25, live.BlocksRepair()));
-    live.AfterRepair = LiveQueue::ShouldDefer(true, true, {});
+    live.AfterRepair = LiveQueue::ShouldDefer(true, true, true, {});
     REQUIRE(live.AfterRepair);
     live.Stages = {40, 50};
     live.StopAfter = true;
@@ -577,7 +577,7 @@ TEST_CASE("Snapshot extensions do not grow manual choices or bypass the automati
 TEST_CASE("A missing snapshot or long busy interval cannot swallow a live stage or stop", "[quest]")
 {
     LiveQueue live;
-    live.AfterRepair = LiveQueue::ShouldDefer(false, false, {});
+    live.AfterRepair = LiveQueue::ShouldDefer(true, false, false, {});
     live.Stages.push_back(40);
     live.StopAfter = true;
     REQUIRE_FALSE(live.ExpireDeferral(59));
@@ -751,4 +751,71 @@ TEST_CASE("Disabled shared quests leave stock chat and save-gated traffic alone"
     REQUIRE_FALSE(disabled.Report(42, true, true));
     REQUIRE_FALSE(disabled.RepairAllowed(42, 1, 0, 0, false));
     REQUIRE_FALSE(View::AcceptGate(disabled.QuestNonce(), 0, 0));
+}
+
+#include <QuestRelay.h>
+
+TEST_CASE("Live starts, stages, stops and fragment deadlines need no memory or publisher", "[quest][worldmemory]")
+{
+    for (const char* reason : {"owner loading", "clock check", "write failure", "bad ledger", "enrollment",
+                               "plugin mismatch", "unverified owner", "duplicate owner", "no owner"})
+    {
+        CAPTURE(reason);
+        MemorySession owner, guest;
+        owner.Reset();
+        guest.Reset();
+        owner.Hello = guest.Hello = true;
+        // A plugin mismatch can affect only one party member. With no
+        // owner the memory may be active, but there is no publisher.
+        if (std::string_view(reason) == "plugin mismatch" || std::string_view(reason) == "no owner")
+            owner.Snapshot(true, {}, {});
+        if (std::string_view(reason) == "no owner")
+            guest.Snapshot(true, {}, {});
+        QuestRelay party;
+        for (bool fromOwner : {false, true})
+        {
+            CAPTURE(fromOwner);
+            const auto& sender = fromOwner ? owner : guest;
+            const auto& receiver = fromOwner ? guest : owner;
+            const GameId id(0, fromOwner ? 42 : 43);
+            REQUIRE_FALSE(View::AcceptGate(sender.QuestNonce(), 0, 0));
+            REQUIRE(LiveReady(true, true, false, 7, 7));
+            REQUIRE(party.Accept(id, 0, true, false));
+            REQUIRE(AllowLive(true, true, false, false, true));
+            REQUIRE(party.Accept(id, 10, false, false));
+            REQUIRE_FALSE(party.Accept(id, 10, false, false));
+            REQUIRE(LiveReady(true, true, false, 9, 9));
+            REQUIRE(AllowLive(false, false, false, true, true));
+            REQUIRE_FALSE(LiveQueue::ShouldDefer(View::AcceptGate(receiver.QuestNonce(), 0, 0), false, false, {}));
+            LiveQueue held;
+            held.Track(10, 1);
+            held.Stages.push_back(20);
+            REQUIRE(party.Accept(id, 20, false, false));
+            REQUIRE(party.Accept(id, 20, false, true));
+            held.StopAfter = true;
+            REQUIRE_FALSE(held.ExpireFragments(4.75));
+            REQUIRE(held.ExpireFragments(.25));
+            REQUIRE(held.Stages == Stages{20});
+            REQUIRE(held.StopAfter);
+            REQUIRE_FALSE(party.Accept(id, 30, false, false));
+        }
+    }
+    REQUIRE_FALSE(LiveReady(false, true, false, 1, 1));
+    REQUIRE_FALSE(LiveReady(true, false, false, 1, 1));
+    REQUIRE_FALSE(LiveReady(true, true, true, 1, 1));
+    REQUIRE_FALSE(LiveReady(true, true, false, 1, 2));
+}
+
+TEST_CASE("Save load reopens stopped and previously relayed stages even during an existing pause", "[quest]")
+{
+    QuestRelay party;
+    const GameId running(0, 42), stopped(0, 43);
+    REQUIRE(party.Accept(running, 20, false, false));
+    REQUIRE(party.Accept(stopped, 20, false, true));
+    REQUIRE_FALSE(party.Accept(running, 20, false, false));
+    REQUIRE_FALSE(party.Accept(stopped, 20, false, false));
+    party.Reset();
+    REQUIRE(party.Accept(running, 20, false, false));
+    REQUIRE(party.Accept(stopped, 20, false, false));
+    REQUIRE_FALSE(party.Accept(stopped, 20, false, false));
 }

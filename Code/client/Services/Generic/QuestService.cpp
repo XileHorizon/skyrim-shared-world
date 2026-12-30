@@ -261,7 +261,7 @@ BSTEventResult QuestService::OnEvent(const TESQuestStartStopEvent* apEvent, cons
             {
                 if (m_shared)
                 {
-                    if (session != m_session || !QuestReady() || !m_world.GetPartyService().IsInParty())
+                    if (!LiveReady(session))
                         return;
                     if (stopped)
                     {
@@ -356,8 +356,7 @@ BSTEventResult QuestService::OnEvent(const TESQuestStageEvent* apEvent, const Ev
                 if (m_shared)
                 {
                     const auto repaired = m_repaired.find(formId);
-                    if (session != m_session || !QuestReady() || stopped || m_stopped.contains(formId) ||
-                        !m_world.GetPartyService().IsInParty() ||
+                    if (!LiveReady(session) || stopped || m_stopped.contains(formId) ||
                         (repaired != m_repaired.end() && repaired->second.contains(stageId)) ||
                         (m_repairId == formId && (m_heldStages.contains(formId) || QuestSync::Contains(m_job.Owner, stageId))))
                         return;
@@ -384,8 +383,10 @@ BSTEventResult QuestService::OnEvent(const TESQuestStageItemDoneEvent* apEvent, 
 {
     // Sent once the fragment of one of the stage's log entries has run, usually from a script thread
     m_world.GetRunner().Queue(
-        [this, questFormId = apEvent->formId, stage = apEvent->stageId]()
+        [this, questFormId = apEvent->formId, stage = apEvent->stageId, session = m_session.load()]()
         {
+            if (m_shared && (session != m_session || m_loaded))
+                return;
             auto it = m_heldStages.find(questFormId);
             if (it == m_heldStages.end())
                 return;
@@ -673,6 +674,8 @@ HeldStages* QuestService::GetHeldStages(uint32_t aQuestFormId, TESQuest* apQuest
 
 void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
 {
+    if (m_shared && !LiveReady(m_session.load()))
+        return;
     ModSystem& modSystem = World::Get().GetModSystem();
     uint32_t formId = modSystem.GetGameId(aUpdate.Id);
     TESQuest* pQuest = Cast<TESQuest>(TESForm::GetById(formId));
@@ -684,7 +687,7 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
 
     if (m_shared)
     {
-        if (!QuestReady() || !m_world.GetPartyService().IsInParty() || !Eligible(pQuest))
+        if (!Eligible(pQuest))
             return;
         const bool start = aUpdate.Status == NotifyQuestUpdate::Started;
         const bool history = pQuest->alreadyRun || pQuest->currentStage != 0 || m_stopped.contains(formId);
@@ -721,12 +724,12 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
             return;
         const bool repairing = m_repairId == formId;
         QuestSync::Difference diff;
-        if (!repairing && m_view.Received)
+        if (QuestReady() && !repairing && m_view.Received)
         {
             if (const auto* pOwner = m_view.Find(aUpdate.Id))
                 diff = Compare(pQuest, {*pOwner, ReadProgress(pQuest, aUpdate.Id)});
         }
-        if (HeldStages::ShouldDefer(m_view.Received, repairing, diff))
+        if (HeldStages::ShouldDefer(QuestReady(), m_view.Received, repairing, diff))
         {
             pHeld = &m_heldStages[formId];
             if (pHeld->Defer())
