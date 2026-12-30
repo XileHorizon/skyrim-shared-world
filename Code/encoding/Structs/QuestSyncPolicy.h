@@ -268,6 +268,32 @@ struct LiveQueue
     bool Idle() const noexcept { return PendingItems.empty() && Stages.empty(); }
 };
 
+// Local-only progress may still be in transit or held by the owner's scene
+// for 120 seconds. Count consecutive snapshots, not repeated frame checks.
+struct ConflictWindow
+{
+    QuestProgress Owner{};
+    QuestProgress Local{};
+    uint64_t LastSnapshot{};
+    uint64_t Count{};
+    double Since{};
+
+    bool Persistent(const QuestProgress& acOwner, const QuestProgress& acLocal, uint64_t aSnapshot, double aNow) noexcept
+    {
+        if (!Count || Owner != acOwner || Local != acLocal || aSnapshot > LastSnapshot + 1)
+        {
+            Owner = acOwner;
+            Local = acLocal;
+            Since = aNow;
+            Count = 1;
+        }
+        else if (aSnapshot != LastSnapshot)
+            ++Count;
+        LastSnapshot = aSnapshot;
+        return Count >= 3 && aNow - Since >= 180.;
+    }
+};
+
 // Resetting a network view does NOT forget outstanding game work. Only loading
 // another save cancels pending fragments, since the old game no longer exists.
 struct View
@@ -276,6 +302,19 @@ struct View
     bool Publisher{};
     bool Received{};
     size_t Cursor{};
+    uint64_t SnapshotNumber{};
+    double ActiveSeconds{};
+    TiltedPhoques::Map<uint32_t, ConflictWindow> Conflicts{};
+
+    bool Settling(uint32_t aId, Kind aKind, const QuestProgress& acOwner, const QuestProgress& acLocal) noexcept
+    {
+        if (aKind != Kind::Conflict)
+        {
+            Conflicts.erase(aId);
+            return false;
+        }
+        return !Conflicts[aId].Persistent(acOwner, acLocal, SnapshotNumber, ActiveSeconds);
+    }
 
     // Notifications belong to a loaded save, not a network epoch. Another
     // guest joining or loading a save must not show every warning again.
@@ -304,6 +343,9 @@ struct View
         Epoch = aEpoch;
         Publisher = aPublisher;
         Received = false;
+        Conflicts.clear();
+        ActiveSeconds = 0.;
+        SnapshotNumber = 0;
         Cursor = 0;
         Targets.clear();
     }
@@ -313,6 +355,7 @@ struct View
         if (!Publisher && AcceptSnapshot(true, Epoch, acData))
         {
             Received = true;
+            ++SnapshotNumber;
             Cursor = 0;
             Targets = acData.Quests;
         }

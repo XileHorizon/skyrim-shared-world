@@ -198,6 +198,7 @@ bool QuestService::UpdateShared(double aDelta) noexcept
     // World::Update supplies wall seconds per frame. Exclude paused menus, and
     // cap the first frame after a stall (e.g. loading without any frame ticks).
     m_frameSeconds = pUI->numPausesGame ? 0. : std::clamp(aDelta, 0., 0.25);
+    m_view.ActiveSeconds += m_frameSeconds;
     const auto now = Clock::now();
     if (m_readySince == Clock::time_point{})
         m_readySince = now;
@@ -301,6 +302,8 @@ void QuestService::CatchUp() noexcept
             continue;
         const auto local = ReadProgress(pQuest, owner.Id);
         const auto diff = Compare(pQuest, {owner, local});
+        if (m_view.Settling(pQuest->formID, diff.Type, owner, local))
+            continue;
         if (diff.Type == Kind::Unplayed)
             ++m_unplayed;
         if (!diff.Listed())
@@ -361,7 +364,9 @@ void QuestService::HandleCommand(QuestSync::Command aCommand) noexcept
             if (!diff.Listed())
                 continue;
             m_list.push_back(std::move(entry));
-            Reply(fmt::format("{}. {} ({}) missing: {}", m_list.size(), QuestName(pQuest), Label(diff.Type), Numbers(diff.Missing)));
+            const bool settling = diff.Type == Kind::Conflict && !m_view.Warned.contains(pQuest->formID);
+            Reply(fmt::format("{}. {} ({}) missing: {}", m_list.size(), QuestName(pQuest),
+                              settling ? "conflict, settling" : Label(diff.Type), Numbers(diff.Missing)));
         }
         if (m_list.empty())
             Reply("No active quest differences.");
@@ -442,7 +447,7 @@ void QuestService::AdvanceRepair() noexcept
         spdlog::warn("[QuestSync] interrupted quest={:X} reason={}", id, acReason);
         if (m_job.Manual)
             Reply(fmt::format("{}: {}. Check !quests.", QuestName(pQuest), acReason));
-        else
+        else if (!m_view.Settling(id, diff.Type, *pOwner, local))
             Review(pQuest, diff, acReason);
         end();
     };

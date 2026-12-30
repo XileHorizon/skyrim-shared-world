@@ -409,3 +409,61 @@ TEST_CASE("Stage 20 runs 30 during its fragment before the next repair tick", "[
         REQUIRE(extra.empty());
     }
 }
+
+TEST_CASE("Owner scene holds settle quietly; only persistent snapshot conflicts warn once", "[quest]")
+{
+    View view;
+    view.Reset(1);
+    QuestSnapshot snapshot;
+    snapshot.Kind = QuestSnapshot::Type::Snapshot;
+    snapshot.Epoch = 1;
+    snapshot.Quests.push_back({GameId(0, 5), 10, true, false, false, {10}});
+    QuestProgress guest{GameId(0, 5), 20, true, false, false, {10, 20}};
+    unsigned warnings = 0;
+    auto check = [&](double seconds)
+    {
+        view.ActiveSeconds = seconds;
+        const auto& owner = view.Targets.front();
+        auto diff = Compare(owner, guest, true);
+        if (!view.Settling(5, diff.Type, owner, guest) && diff.Type == Kind::Conflict && view.Warned.insert(5).second)
+            ++warnings;
+    };
+    LiveQueue held;
+    held.Stages.push_back(20);
+    for (int elapsed = 0; elapsed <= 120; elapsed += 30)
+    {
+        view.Receive(snapshot);
+        check(elapsed);
+        REQUIRE(warnings == 0);
+    }
+    REQUIRE_FALSE(held.WaitForScene(120));
+    snapshot.Quests.front() = guest;
+    view.Receive(snapshot);
+    check(150);
+    REQUIRE(view.Conflicts.empty());
+    guest.Done.push_back(40);
+    guest.Current = 40;
+    for (int elapsed = 180; elapsed <= 420; elapsed += 30)
+    {
+        view.Receive(snapshot);
+        check(elapsed);
+        REQUIRE(warnings == (elapsed < 360 ? 0 : 1));
+    }
+    view.Reset(2);
+    REQUIRE(view.Conflicts.empty());
+}
+
+TEST_CASE("A changing conflict or repeated frame is not several matching snapshots", "[quest]")
+{
+    ConflictWindow window;
+    QuestProgress owner{GameId(0, 5), 10, true, false, false, {10}};
+    QuestProgress guest{owner.Id, 20, true, false, false, {10, 20}};
+    REQUIRE_FALSE(window.Persistent(owner, guest, 1, 0));
+    REQUIRE_FALSE(window.Persistent(owner, guest, 1, 180));
+    REQUIRE_FALSE(window.Persistent(owner, guest, 2, 210));
+    guest.Done.push_back(30);
+    REQUIRE_FALSE(window.Persistent(owner, guest, 3, 240));
+    REQUIRE_FALSE(window.Persistent(owner, guest, 5, 440));
+    REQUIRE_FALSE(window.Persistent(owner, guest, 6, 620));
+    REQUIRE(window.Persistent(owner, guest, 7, 650));
+}
