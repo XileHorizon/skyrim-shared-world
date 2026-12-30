@@ -3,7 +3,7 @@
 
 bool NotifyWorldMemory::Valid() const noexcept
 {
-    if (!Nonce || Note.size() > WorldWire::kMaxText || Note.find('\0') != String::npos ||
+    if ((HoldQuests && Mode != State::Active) || !Nonce || Note.size() > WorldWire::kMaxText || Note.find('\0') != String::npos ||
         Dead.size() + Undone.size() > WorldWire::kMaxIds)
         return false;
     if (Mode != State::Active && (!Dead.empty() || !Undone.empty()))
@@ -38,6 +38,7 @@ void NotifyWorldMemory::SerializeRaw(Buffer::Writer& aWriter) const noexcept
             WorldWire::WriteId(aWriter, id);
     }
     WorldWire::WriteText(aWriter, Note);
+    aWriter.WriteBits(HoldQuests, 8);
 }
 
 void NotifyWorldMemory::DeserializeRaw(Buffer::Reader& aReader) noexcept
@@ -50,5 +51,11 @@ void NotifyWorldMemory::DeserializeRaw(Buffer::Reader& aReader) noexcept
         parsed.Ack = in.Id();
     else if (!in.List(parsed.Dead, WorldWire::kMaxIds) || !in.List(parsed.Undone, WorldWire::kMaxIds - parsed.Dead.size()) || !in.Text(parsed.Note))
         in.Good = false;
+    else
+    {
+        const uint32_t hold = in.Bits(8);
+        in.Good = in.Good && hold <= 1;
+        parsed.HoldQuests = hold == 1;
+    }
     *this = in.Good && aReader.GetBytePosition() == aReader.GetBuffer()->GetSize() && parsed.Valid() ? parsed : NotifyWorldMemory{};
 }

@@ -22,6 +22,13 @@ struct WorldMemoryService
 
     bool Enabled() const noexcept { return !m_ownerName.empty(); }
 
+    bool Verified(uint32_t aId) const noexcept { return m_owner.CanPublish(aId, Active()); }
+    uint32_t ActiveNonce(uint32_t aId) const noexcept
+    {
+        const auto it = m_players.find(aId);
+        return Active() && !m_heldGuests.contains(aId) && it != m_players.end() ? it->second : 0;
+    }
+
 private:
     void OnRequest(const PacketEvent<WorldMemoryRequest>& acPacket) noexcept;
     void OnPlayerJoin(const PlayerJoinEvent& acEvent) noexcept;
@@ -37,6 +44,7 @@ private:
     World& m_world;
     WorldMemoryState m_state;
     WorldOwner m_owner;
+    std::set<uint32_t> m_heldGuests;
     std::map<uint32_t, uint32_t> m_players;
     std::filesystem::path m_root;
     std::string m_ownerName;

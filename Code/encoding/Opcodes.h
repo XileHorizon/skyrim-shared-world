@@ -65,6 +65,7 @@ enum ClientOpcode : unsigned char
     kRaceMenuRequest,
     kEmoteRequest,
     kWorldMemoryRequest,
+    kQuestSyncRequest,
     kClientOpcodeMax
 };
 
@@ -137,5 +138,6 @@ enum ServerOpcode : unsigned char
     kNotifyRaceMenu,
     kNotifyEmote,
     kNotifyWorldMemory,
+    kNotifyQuestSync,
     kServerOpcodeMax
 };

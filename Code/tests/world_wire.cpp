@@ -40,6 +40,9 @@ TEST_CASE("World memory packets are atomic, bounded and nonce-bound", "[worldmem
     msg.Note = "Check";
     REQUIRE(msg.Valid());
     CheckWire(msg);
+    msg.HoldQuests = true;
+    CheckWire(msg);
+    msg.HoldQuests = false;
     msg.Undone.resize(16385);
     CheckWire(msg);
     msg.Undone.clear();
@@ -100,4 +103,30 @@ TEST_CASE("World memory is advertised, disabled by default", "[worldmemory]")
     ServerSettings received;
     received.Deserialize(in);
     REQUIRE(received == settings);
+}
+
+TEST_CASE("Shared2 advertises independent gates including the all-off default", "[encoding.packets][worldmemory][quest]")
+{
+    ServerSettings defaults;
+    REQUIRE_FALSE(defaults.WorldMemory);
+    REQUIRE_FALSE(defaults.SharedHouses);
+    REQUIRE_FALSE(defaults.SharedQuests);
+    for (unsigned mask = 0; mask < 32; ++mask)
+    {
+        ServerSettings source, received;
+        source.SharedHouses = mask & 1;
+        source.WorldMemory = mask & 2;
+        source.SharedQuests = mask & 4;
+        source.SyncMiscQuests = mask & 8;
+        source.SyncPlayerCalendar = mask & 16;
+        Buffer bytes(64);
+        Buffer::Writer out(&bytes);
+        source.Serialize(out);
+        Buffer packet(bytes.GetData(), out.Size());
+        Buffer::Reader in(&packet);
+        received.Deserialize(in);
+        REQUIRE(source == received);
+        received.SyncPlayerCalendar = !source.SyncPlayerCalendar;
+        REQUIRE_FALSE(source == received);
+    }
 }

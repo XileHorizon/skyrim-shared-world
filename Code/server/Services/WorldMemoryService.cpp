@@ -74,6 +74,7 @@ void WorldMemoryService::OnPlayerLeave(const PlayerLeaveEvent& acEvent) noexcept
 {
     const uint32_t id = acEvent.pPlayer->GetId();
     m_players.erase(id);
+    m_heldGuests.erase(id);
     if (!m_owner.Connections.contains(id))
         return;
     m_ambiguous = m_ambiguous || !m_owner.Confirmed || m_state.IsPaused();
@@ -96,6 +97,7 @@ void WorldMemoryService::OnRequest(const PacketEvent<WorldMemoryRequest>& acPack
         if (m_players.contains(id) && msg.Nonce <= m_players.at(id))
             return;
         m_players.erase(id);
+        m_heldGuests.erase(id);
         if (m_owner.Sole(id))
         {
             m_owner.Confirmed = false;
@@ -185,6 +187,10 @@ void WorldMemoryService::HandleClock(Player& aPlayer, const WorldMemoryRequest& 
         Broadcast("Backup failed. World memory paused; rollback not applied.");
         return;
     }
+    if (result == State::ClockResult::kRolledBack && QuestService::Enabled())
+        for (Player* pGuest : m_world.GetPlayerManager())
+            if (pGuest != &aPlayer)
+                m_heldGuests.insert(pGuest->GetId());
     if (!m_state.IsPaused())
     {
         m_writes.Dirty = true;
@@ -217,7 +223,10 @@ void WorldMemoryService::Notify(Player& aPlayer, uint32_t aNonce, const char* ap
             return true;
         };
         if (mods.Valid && convert(m_state.Dead(), msg.Dead) && convert(m_state.Undone(), msg.Undone))
+        {
             msg.Mode = Mode::Active;
+            msg.HoldQuests = m_heldGuests.contains(aPlayer.GetId());
+        }
         else
         {
             msg.Dead.clear();
@@ -235,6 +244,9 @@ void WorldMemoryService::Broadcast(const char* apNote) const noexcept
     for (const auto& [id, nonce] : m_players)
         if (Player* pPlayer = m_world.GetPlayerManager().GetById(id))
             Notify(*pPlayer, nonce, apNote);
+    // Send the memory gate before any quest reset or invitation to publish.
+    if (!m_players.empty())
+        m_world.GetPartyService().RefreshQuestAuthority();
 }
 
 bool WorldMemoryService::Save() noexcept

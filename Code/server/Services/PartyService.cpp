@@ -1,4 +1,6 @@
 #include <Services/PartyService.h>
+#include <Services/WorldMemoryService.h>
+#include <Services/QuestService.h>
 #include <Components.h>
 #include <GameServer.h>
 
@@ -138,6 +140,9 @@ void PartyService::OnPartyChangeLeader(const PacketEvent<PartyChangeLeaderReques
 {
     auto& message = acPacket.Packet;
     Player* const player = acPacket.pPlayer;
+    if (QuestService::Enabled() && m_world.ctx().at<WorldMemoryService>().Verified(player->GetId()))
+        return;
+
     Player* const pNewLeader = m_world.GetPlayerManager().GetById(message.PartyMemberPlayerId);
 
     spdlog::debug("[PartyService]: Received request to change party leader to {}", message.PartyMemberPlayerId);
@@ -405,13 +410,35 @@ void PartyService::BroadcastPlayerList(Player* apPlayer) const noexcept
     }
 }
 
-void PartyService::BroadcastPartyInfo(uint32_t aPartyId) const noexcept
+void PartyService::RefreshQuestAuthority() noexcept
+{
+    if (!QuestService::Enabled())
+        return;
+    const auto& memory = m_world.ctx().at<WorldMemoryService>();
+    for (auto it = m_parties.begin(); it != m_parties.end(); ++it)
+    {
+        auto& party = it.value();
+        const auto owner = std::find_if(party.Members.begin(), party.Members.end(),
+            [&](Player* p) { return memory.Verified(p->GetId()); });
+        // Losing proof closes publication, not the party. Never hand leadership
+        // back and forth just because a loading screen reset the handshake.
+        if (owner != party.Members.end() && party.LeaderPlayerId != (*owner)->GetId())
+        {
+            party.LeaderPlayerId = (*owner)->GetId();
+            BroadcastPartyInfo(it->first);
+        }
+        else if (party.QuestOpen != (owner != party.Members.end()))
+            m_world.GetQuestService().Reset(party);
+    }
+}
+
+void PartyService::BroadcastPartyInfo(uint32_t aPartyId) noexcept
 {
     auto itor = m_parties.find(aPartyId);
     if (itor == std::end(m_parties))
         return;
 
-    auto& party = itor->second;
+    auto& party = itor.value();
     auto& members = party.Members;
 
     NotifyPartyInfo message;
@@ -427,10 +454,15 @@ void PartyService::BroadcastPartyInfo(uint32_t aPartyId) const noexcept
         message.IsLeader = pPlayer->GetId() == party.LeaderPlayerId;
         pPlayer->Send(message);
     }
+    m_world.GetQuestService().Reset(party);
 }
 
 void PartyService::SendPartyJoinedEvent(Party& aParty, Player* aPlayer) noexcept
 {
+    // Every path, including auto-join on creation and reconnect, comes through here before party info.
+    if (QuestService::Enabled() && m_world.ctx().at<WorldMemoryService>().Verified(aPlayer->GetId()))
+        aParty.LeaderPlayerId = aPlayer->GetId();
+
     NotifyPartyJoined joinedMessage;
     joinedMessage.LeaderPlayerId = aParty.LeaderPlayerId;
     joinedMessage.IsLeader = aParty.LeaderPlayerId == aPlayer->GetId();

@@ -150,9 +150,9 @@ BSTEventResult WorldMemoryService::OnEvent(const TESDeathEvent* apEvent, const E
     return BSTEventResult::kOk;
 }
 
-void WorldMemoryService::Forget() noexcept
+void WorldMemoryService::Forget(bool aNewSave) noexcept
 {
-    m_session.Reset();
+    m_session.Reset(aNewSave);
     m_loadingNotice = false;
     m_nextClock = m_nextScan = m_readySince = {};
 }
@@ -229,7 +229,12 @@ void WorldMemoryService::OnNotify(const NotifyWorldMemory& acMessage) noexcept
         return;
     }
     m_session.Snapshot(acMessage.Mode == Mode::Active, std::move(dead), std::move(undone));
-    if (!acMessage.Note.empty())
+    if (m_session.HoldAfterRollback(acMessage.HoldQuests))
+    {
+        spdlog::warn("[WorldMemory] Owner rolled back; holding guest quests until a save load.");
+        Utils::ShowHudMessage("World rolled back. Quests paused; load a matching save. No NPCs reset.");
+    }
+    else if (!acMessage.Note.empty())
         Utils::ShowHudMessage(acMessage.Note);
 }
 
@@ -237,7 +242,7 @@ void WorldMemoryService::BeforeDiscovery() noexcept
 {
     if (m_loaded.exchange(false))
     {
-        Forget();
+        Forget(true);
         m_loadingNotice = m_enabled;
         if (m_enabled)
             for (auto entity : m_world.view<RemoteComponent>())

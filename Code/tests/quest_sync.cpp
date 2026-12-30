@@ -1,0 +1,735 @@
+#include <TiltedCore/Stl.hpp>
+#include <TiltedCore/Buffer.hpp>
+#include <TiltedCore/Serialization.hpp>
+#include <Structs/QuestCommand.h>
+#include <catch2/catch.hpp>
+
+using namespace QuestSync;
+
+TEST_CASE("CW02A never replays earlier branches or the rubble fragment late", "[quest]")
+{
+    QuestProgress owner{GameId(0, 0x2D75C), 65, true, false, false, {10, 20, 30, 40, 43, 45, 50, 54, 60, 61, 62, 63, 64, 65}};
+    QuestProgress local{owner.Id, 65, true, false, false, {10, 43, 45, 50, 54, 60, 61, 62, 63, 64, 65}};
+    const auto diff = Compare(owner, local, true);
+    REQUIRE(diff.Type == Kind::Gap);
+    REQUIRE_FALSE(diff.Automatic());
+    REQUIRE(diff.Missing == Stages{20, 30, 40});
+    const Listing listed{owner, local};
+    Confirmation pending;
+    Stages selection;
+    auto choose = [&](const char* cmd) { return Select(Parse(cmd), listed, {owner, local}, diff, pending, selection); };
+    REQUIRE(choose("!questfix 1 yes") == Choice::Refuse);
+    REQUIRE(choose("!questfix 1 65") == Choice::Refuse);
+    REQUIRE(choose("!questfix 1 35") == Choice::Refuse);
+    REQUIRE(choose("!questfix 1") == Choice::Ask);
+    REQUIRE(selection == diff.Missing);
+    REQUIRE(choose("!questfix 2 yes") == Choice::Refuse);
+    REQUIRE(choose("!questfix 1 30") == Choice::Ask);
+    REQUIRE(selection == Stages{30});
+    REQUIRE(choose("!questfix 1 yes") == Choice::Apply);
+    REQUIRE(selection == Stages{30});
+    REQUIRE(choose("!questfix 1 yes") == Choice::Refuse);
+    local.Done.push_back(30);
+    REQUIRE(choose("!questfix 1 20") == Choice::Refuse); // stale listing
+    REQUIRE(Compare(owner, local, true).Missing == Stages{20, 40});
+    local.Done.insert(local.Done.end(), {20, 40});
+    REQUIRE(Compare(owner, local, true).Type == Kind::Match);
+}
+
+TEST_CASE("TG06 finishing through dialogue never turns a stop or stage 60 into a restart", "[quest]")
+{
+    REQUIRE(AllowLive(false, false, false, true, true)); // stage 200 while running
+    REQUIRE_FALSE(SendStart(false, true, false)); // stop callback before flags change
+    REQUIRE_FALSE(SendStart(true, false, false)); // queued start already overtaken by stop
+    REQUIRE(AllowLive(false, false, true, true, true)); // completion is not a stop
+    REQUIRE_FALSE(AllowLive(false, true, false, true, true)); // late stage 60
+    REQUIRE_FALSE(AllowLive(true, true, false, true, true)); // duplicate start 0
+    REQUIRE_FALSE(AllowLive(true, true, true, true, true));
+    REQUIRE(AllowLive(true, true, true, true, false)); // explicit repeat
+    REQUIRE_FALSE(AllowLive(false, true, false, true, false));
+    REQUIRE(AllowLive(true, true, false, false, true)); // first run
+}
+
+TEST_CASE("Only advance an identical running prefix, in owner order", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 50, true, false, false, {10, 30, 50}};
+    QuestProgress local{owner.Id, 10, true, false, false, {10}};
+    auto diff = Compare(owner, local, true);
+    REQUIRE(diff.Automatic());
+    REQUIRE(diff.Missing == Stages{30, 50}); // neither chose 20
+    local.Current = 30;
+    local.Done.push_back(30);
+    REQUIRE(Compare(owner, local, true).Missing == Stages{50});
+    REQUIRE(Compare(local, owner, true).Type == Kind::Conflict); // older owner
+    local.Done.push_back(20);
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict);
+    local = owner;
+    REQUIRE(Compare(owner, local, true).Type == Kind::Match);
+    owner.Completed = true;
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict);
+    owner.Completed = false;
+    owner.Done = {10, 50, 30};
+    local = {owner.Id, 10, true, false, false, {10}};
+    REQUIRE(Compare(owner, local, true).Missing == Stages{50, 30});
+    local.Current = 30; // IsStageReached but no Done
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict);
+}
+
+TEST_CASE("Only the owner can publish; reload or disconnect replaces work, never unions it", "[quest]")
+{
+    QuestSnapshot snapshot;
+    snapshot.Kind = QuestSnapshot::Type::Snapshot;
+    snapshot.Epoch = 1;
+    snapshot.Quests.push_back({GameId(0, 5), 30, true, false, false, {10, 20, 30}});
+    REQUIRE(AcceptSnapshot(true, 1, snapshot));
+    REQUIRE_FALSE(AcceptSnapshot(false, 1, snapshot)); // simultaneous guest report
+    View guest;
+    guest.Reset(1);
+    guest.Receive(snapshot);
+    QuestProgress local{GameId(0, 5), 10, true, false, false, {10}};
+    REQUIRE(Compare(guest.Targets.front(), local, true).Automatic());
+    guest.Reset(); // disconnect mid repair
+    guest.Receive(snapshot);
+    REQUIRE(guest.Targets.empty());
+    guest.Reset(2);
+    guest.Receive(snapshot);
+    REQUIRE(guest.Targets.empty());
+    snapshot.Epoch = 2;
+    guest.Receive(snapshot);
+    REQUIRE(Compare(guest.Targets.front(), local, true).Missing.front() == 20); // guest older
+    local = snapshot.Quests.front();
+    guest.Reset(3);
+    snapshot.Epoch = 3;
+    snapshot.Quests.front() = {local.Id, 10, true, false, false, {10}};
+    guest.Receive(snapshot);
+    REQUIRE_FALSE(Compare(guest.Targets.front(), local, true).Automatic()); // owner older
+    snapshot.Quests.clear();
+    guest.Receive(snapshot);
+    REQUIRE(guest.Targets.empty()); // guest-only quest
+}
+
+TEST_CASE("TG06 stop waits for every log entry, even over a transport reset", "[quest]")
+{
+    LiveQueue held;
+    held.Track(200, 2);
+    held.StopAfter = true;
+    REQUIRE_FALSE(held.Idle());
+    REQUIRE_FALSE(held.Finish(60));
+    REQUIRE(held.Finish(200));
+    held.Detached = true;
+    REQUIRE_FALSE(held.Idle());
+    REQUIRE(held.Finish(200));
+    REQUIRE(held.Idle());
+    REQUIRE(held.StopAfter);
+    REQUIRE_FALSE(held.Finish(200));
+}
+
+TEST_CASE("Conditional items and looping scenes cannot freeze live updates", "[quest]")
+{
+    LiveQueue held;
+    held.Track(200, 2);
+    REQUIRE(held.Finish(200));
+    REQUIRE_FALSE(held.ExpireFragments(4.75));
+    held.StopAfter = true;
+    REQUIRE_FALSE(held.ExpireFragments(0)); // loading
+    REQUIRE_FALSE(held.Finish(210));
+    REQUIRE(held.ExpireFragments(.25));
+    REQUIRE(held.Idle());
+    REQUIRE(held.StopAfter);
+    REQUIRE_FALSE(held.Finish(200));
+
+    held.StopAfter = false;
+    held.Track(210, 1);
+    REQUIRE_FALSE(held.Finish(200)); // late after timeout
+    REQUIRE_FALSE(held.ExpireFragments(1));
+    REQUIRE(held.Finish(210));
+    REQUIRE(held.Idle());
+    REQUIRE(held.WaitForScene(119));
+    REQUIRE_FALSE(held.WaitForScene(1));
+    held.Track(220, 0);
+    REQUIRE(held.WaitForScene(1));
+}
+
+TEST_CASE("Only quest commands stay local; malformed fixes never become broad selections", "[quest]")
+{
+    using Action = Command::Action;
+    REQUIRE(Parse("!other").Type == Action::Chat);
+    REQUIRE(Parse("hello !quests").Type == Action::Chat);
+    REQUIRE(Parse(" !quests ").Type == Action::List);
+    REQUIRE(Parse("!questfix 2 0").Stage == 0);
+    for (const char* bad : {"!quests yes", "!questfix", "!questfix 0", "!questfix 1 -1", "!questfix 1 65536",
+                            "!questfix 1 1x", "!questfix 1 yes 10", "!questfix 1 2 3"})
+        REQUIRE(Parse(bad).Type == Action::Invalid);
+}
+
+TEST_CASE("Behind by several scripted stages through terminal completion", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 200, false, true, false, {10, 40, 30, 200}};
+    QuestProgress local{owner.Id, 10, true, false, false, {10}};
+    const auto diff = Compare(owner, local, true);
+    REQUIRE(diff.Automatic());
+    Repair job{owner, diff.Missing};
+    LiveQueue live;
+    for (uint16_t stage : {40, 30, 200})
+    {
+        REQUIRE(job.ValidFor(owner, Compare(owner, local, true)));
+        REQUIRE(job.Remaining.front() == stage);
+        live.Track(stage, 2);
+        job.Advance();
+        REQUIRE_FALSE(job.Ready(.25, false)); // even with zero items
+        REQUIRE(live.Finish(stage));
+        REQUIRE_FALSE(job.Ready(.25, !live.Idle()));
+        REQUIRE(live.Finish(stage));
+        REQUIRE(job.Ready(0, !live.Idle()));
+        local.Current = stage;
+        local.Done.push_back(stage);
+    }
+    REQUIRE(job.Remaining.empty());
+    local.Running = false;
+    local.Completed = true;
+    REQUIRE(Compare(owner, local, true).Type == Kind::Match);
+    owner.Done.pop_back();
+    REQUIRE_FALSE(job.ValidFor(owner, Compare(owner, local, true)));
+}
+
+TEST_CASE("Large repairs and new starts require manual choice; unplayed history stays quiet", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 10, true, false, false, {1,2,3,4,5,6,7,8,9,10}};
+    QuestProgress local{owner.Id, 1, true, false, false, {1}};
+    auto diff = Compare(owner, local, true);
+    REQUIRE_FALSE(diff.Automatic());
+    Confirmation confirm;
+    Stages selection;
+    REQUIRE(Select(Parse("!questfix 1"), {owner, local}, {owner, local}, diff, confirm, selection) == Choice::Apply);
+    REQUIRE(selection.size() == 9);
+    local.Done.push_back(2);
+    REQUIRE(Compare(owner, local, true).Automatic());
+    local = {owner.Id};
+    owner.Done = {10};
+    REQUIRE(Compare(owner, local, false).Listed());
+    REQUIRE_FALSE(Compare(owner, local, false).Automatic());
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict); // stopped before
+    owner.Completed = true;
+    REQUIRE(Compare(owner, local, false).Type == Kind::Unplayed);
+    REQUIRE_FALSE(Compare(owner, local, false).Listed());
+}
+
+TEST_CASE("A witnessed repeat start can inherit Completed but not Failed", "[quest]")
+{
+    REQUIRE(InheritedCompletion(false, true, true, false));
+    REQUIRE_FALSE(InheritedCompletion(false, false, true, false));
+    REQUIRE_FALSE(InheritedCompletion(true, true, true, false));
+    REQUIRE_FALSE(InheritedCompletion(false, true, true, true));
+    REQUIRE_FALSE(InheritedCompletion(false, true, false, false));
+}
+
+TEST_CASE("Two guests consume snapshots independently and reset on another guest's load", "[quest]")
+{
+    QuestSnapshot snapshot;
+    snapshot.Kind = QuestSnapshot::Type::Snapshot;
+    snapshot.Epoch = 1;
+    QuestProgress owner{GameId(0, 5), 30, true, false, false, {10, 20, 30}};
+    snapshot.Quests.push_back(owner);
+    View a, b;
+    a.Reset(1);
+    b.Reset(1);
+    a.Receive(snapshot);
+    b.Receive(snapshot);
+    ++a.Cursor;
+    REQUIRE(b.Cursor == 0);
+    REQUIRE(Compare(*a.Find(owner.Id), {owner.Id, 20, true, false, false, {10,20}}, true).Automatic());
+    REQUIRE(Compare(*b.Find(owner.Id), {owner.Id, 30, true, false, false, {10,30}}, true).Type == Kind::Gap);
+    a.Reset(2);
+    b.Reset(2);
+    a.Receive(snapshot);
+    REQUIRE_FALSE(a.Received);
+    snapshot.Epoch = 2;
+    b.Receive(snapshot);
+    REQUIRE(b.Received);
+    REQUIRE_FALSE(a.Find(owner.Id));
+}
+
+TEST_CASE("Only a verified suffix can mirror terminal completion or stop", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 200, false, true, false, {10, 40, 30, 200}};
+    auto local = owner;
+    local.Done = {10, 30, 40, 200};
+    local.Completed = false;
+    local.Running = true;
+    REQUIRE(FinishRun(owner, local) == Terminal::Complete);
+    local.Completed = true;
+    REQUIRE(FinishRun(owner, local) == Terminal::Stop);
+    local.Running = false;
+    REQUIRE(FinishRun(owner, local) == Terminal::None);
+    local.Completed = false;
+    REQUIRE(FinishRun(owner, local) == Terminal::Conflict); // never restart
+    local.Running = true;
+    local.Done[1] = 20;
+    REQUIRE(FinishRun(owner, local) == Terminal::Conflict);
+    local.Done = {10, 30, 200};
+    REQUIRE(FinishRun(owner, local) == Terminal::Conflict);
+    local = owner;
+    owner.Completed = false;
+    REQUIRE(FinishRun(owner, local) == Terminal::Conflict); // no uncompletion
+    local.Completed = false;
+    local.Running = true;
+    REQUIRE(FinishRun(owner, local) == Terminal::Stop);
+    local.Failed = true;
+    REQUIRE(FinishRun(owner, local) == Terminal::Conflict);
+}
+
+TEST_CASE("Reconciliation requires Done and prunes only owner-approved extra stages", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 50, true, false, false, {10, 20, 30, 50}};
+    QuestProgress local{owner.Id, 10, true, false, false, {10}};
+    Repair job{owner, Compare(owner, local, true).Missing};
+    job.Before = local;
+    Stages extra;
+    REQUIRE(job.Reconcile(local, extra));
+    job.Advance();
+    local.Current = 20;
+    REQUIRE_FALSE(job.Reconcile(local, extra)); // current is not proof of Done
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict);
+    local.Done.push_back(20);
+    REQUIRE(job.Reconcile(local, extra));
+    local.Current = 50;
+    local.Done.push_back(50);
+    REQUIRE(Compare(owner, local, true).Type == Kind::Gap);
+    REQUIRE(job.Reconcile(local, extra));
+    REQUIRE(extra == Stages{50});
+    REQUIRE(job.Remaining == Stages{30});
+    local.Done.push_back(60);
+    REQUIRE_FALSE(job.Reconcile(local, extra));
+    REQUIRE(extra == Stages{60});
+}
+
+TEST_CASE("Stage zero is not evidence of a start or a done stage", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 10, true, false, false, {0, 10}};
+    QuestProgress local{owner.Id};
+    const auto diff = Compare(owner, local, false);
+    REQUIRE(diff.NeverStarted);
+    REQUIRE_FALSE(diff.Automatic());
+    REQUIRE(diff.Type == Kind::Behind);
+    local.Running = true;
+    REQUIRE(Compare(owner, local, true).Type == Kind::Conflict);
+    local.Done.push_back(0);
+    REQUIRE(Compare(owner, local, true).Automatic());
+}
+
+TEST_CASE("An engine start that jumps ahead needs a separate gap confirmation", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 30, true, false, false, {10, 20, 30}};
+    QuestProgress local{owner.Id, 20, true, false, false, {20}};
+    auto diff = Compare(owner, local, true);
+    REQUIRE(diff.Type == Kind::Gap);
+    Repair job{owner, diff.Missing, true};
+    REQUIRE_FALSE(job.ValidFor(owner, diff));
+    job.ConfirmedGap = true;
+    REQUIRE(job.ValidFor(owner, diff));
+}
+
+TEST_CASE("A stale stage on reconnect cannot discard the next live stage or its stop", "[quest]")
+{
+    LiveQueue held;
+    held.Stages = {20, 40};
+    held.StopAfter = true;
+    REQUIRE_FALSE(held.SkipStaleHead(30));
+    held.Detached = true;
+    REQUIRE(held.SkipStaleHead(30));
+    REQUIRE_FALSE(held.SkipStaleHead(30));
+    REQUIRE(held.Stages == Stages{40});
+    REQUIRE(held.StopAfter);
+}
+
+TEST_CASE("Party broadcasts refresh the snapshot but notices are per guest and save", "[quest]")
+{
+    View guest, other;
+    guest.Reset(1);
+    REQUIRE(guest.Warned.insert(5).second);
+    REQUIRE(guest.Notified.insert(6).second);
+    guest.Reset(2);
+    REQUIRE_FALSE(guest.Warned.insert(5).second);
+    REQUIRE_FALSE(guest.Notified.insert(6).second);
+    REQUIRE(other.Warned.insert(5).second);
+    guest.NewSave();
+    REQUIRE(guest.Warned.insert(5).second);
+    REQUIRE(guest.Notified.insert(6).second);
+}
+
+TEST_CASE("Cleanup after completion survives pending fragments but never crosses Stop", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 200, true, true, false, {10, 200}};
+    auto guest = owner;
+    LiveQueue queue;
+    queue.Track(200, 1);
+    REQUIRE(Compare(owner, guest, true).Type == Kind::Match);
+    owner.Current = 210;
+    owner.Done.push_back(210);
+    REQUIRE(AllowLive(false, !guest.Running, guest.Completed, true, true));
+    queue.Stages.push_back(210);
+    REQUIRE(Compare(owner, guest, true).Automatic()); // also recoverable from snapshot
+    owner.Running = false;
+    queue.StopAfter = true;
+    REQUIRE(Compare(owner, guest, true).Automatic());
+    REQUIRE(queue.Finish(200));
+    guest.Current = queue.Stages.front();
+    guest.Done.push_back(guest.Current);
+    REQUIRE(FinishRun(owner, guest) == Terminal::Stop);
+    guest.Running = false;
+    REQUIRE_FALSE(AllowLive(false, !guest.Running, guest.Completed, true, true));
+    REQUIRE_FALSE(Compare(owner, guest, true).Automatic());
+}
+
+TEST_CASE("Stage 20 runs 30 during its fragment before the next repair tick", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 40, true, false, false, {10, 20, 30, 40}};
+    for (bool single : {false, true})
+    {
+        QuestProgress guest{owner.Id, 10, true, false, false, {10}};
+        Repair job{owner, single ? Stages{20} : Compare(owner, guest, true).Missing, single, false, single};
+        job.Before = guest;
+        LiveQueue pending;
+        pending.Track(20, 1);
+        job.Advance();
+        guest.Done.push_back(20);
+        REQUIRE_FALSE(job.Ready(.5, !pending.Idle()));
+        guest.Current = 30;
+        guest.Done.push_back(30);
+        REQUIRE(pending.Finish(20));
+        REQUIRE(job.Ready(0, !pending.Idle()));
+        Stages extra;
+        REQUIRE(job.Reconcile(guest, extra));
+        REQUIRE(extra == Stages{30});
+        REQUIRE(job.ValidFor(owner, Compare(owner, guest, true)));
+        if (single)
+            REQUIRE(job.Remaining.empty());
+        else
+            REQUIRE(job.Remaining == Stages{40});
+        REQUIRE(job.Reconcile(guest, extra));
+        REQUIRE(extra.empty());
+    }
+}
+
+TEST_CASE("Owner scene holds settle quietly; only persistent snapshot conflicts warn once", "[quest]")
+{
+    View view;
+    view.Reset(1);
+    QuestSnapshot snapshot;
+    snapshot.Kind = QuestSnapshot::Type::Snapshot;
+    snapshot.Epoch = 1;
+    snapshot.Quests.push_back({GameId(0, 5), 10, true, false, false, {10}});
+    QuestProgress guest{GameId(0, 5), 20, true, false, false, {10, 20}};
+    unsigned warnings = 0;
+    auto check = [&](double seconds)
+    {
+        view.ActiveSeconds = seconds;
+        const auto& owner = view.Targets.front();
+        auto diff = Compare(owner, guest, true);
+        if (!view.Settling(5, diff.Type, owner, guest) && diff.Type == Kind::Conflict && view.Warned.insert(5).second)
+            ++warnings;
+    };
+    LiveQueue held;
+    held.Stages.push_back(20);
+    for (int elapsed = 0; elapsed <= 120; elapsed += 30)
+    {
+        view.Receive(snapshot);
+        check(elapsed);
+        REQUIRE(warnings == 0);
+    }
+    REQUIRE_FALSE(held.WaitForScene(120));
+    snapshot.Quests.front() = guest;
+    view.Receive(snapshot);
+    check(150);
+    REQUIRE(view.Conflicts.empty());
+    guest.Done.push_back(40);
+    guest.Current = 40;
+    for (int elapsed = 180; elapsed <= 420; elapsed += 30)
+    {
+        view.Receive(snapshot);
+        check(elapsed);
+        REQUIRE(warnings == (elapsed < 360 ? 0 : 1));
+    }
+    view.Reset(2);
+    REQUIRE(view.Conflicts.empty());
+}
+
+TEST_CASE("A changing conflict or repeated frame is not several matching snapshots", "[quest]")
+{
+    ConflictWindow window;
+    QuestProgress owner{GameId(0, 5), 10, true, false, false, {10}};
+    QuestProgress guest{owner.Id, 20, true, false, false, {10, 20}};
+    REQUIRE_FALSE(window.Persistent(owner, guest, 1, 0));
+    REQUIRE_FALSE(window.Persistent(owner, guest, 1, 180));
+    REQUIRE_FALSE(window.Persistent(owner, guest, 2, 210));
+    guest.Done.push_back(30);
+    REQUIRE_FALSE(window.Persistent(owner, guest, 3, 240));
+    REQUIRE_FALSE(window.Persistent(owner, guest, 5, 440));
+    REQUIRE_FALSE(window.Persistent(owner, guest, 6, 620));
+    REQUIRE(window.Persistent(owner, guest, 7, 650));
+}
+
+TEST_CASE("A live 40 cannot overtake 20 and 30 before the first snapshot or while busy", "[quest]")
+{
+    for (bool busy : {false, true})
+    {
+        QuestProgress guest{GameId(0, 5), 10, true, false, false, {10}};
+        QuestProgress owner{guest.Id, 30, true, false, false, {10, 20, 30}};
+        QuestSnapshot snapshot;
+        snapshot.Kind = QuestSnapshot::Type::Snapshot;
+        snapshot.Epoch = 1;
+        snapshot.Quests.push_back(owner);
+        View view;
+        view.Reset(1);
+        if (busy)
+            view.Receive(snapshot);
+        LiveQueue live;
+        const auto diff = view.Received ? Compare(*view.Find(guest.Id), guest, true) : Difference{};
+        live.AfterRepair = LiveQueue::ShouldDefer(view.Received, false, diff);
+        REQUIRE(live.AfterRepair);
+        live.Stages.push_back(40);
+        REQUIRE_FALSE(live.ExpireDeferral(10));
+        REQUIRE_FALSE(live.BlocksRepair());
+        if (!busy)
+            view.Receive(snapshot);
+        Repair job{owner, Compare(*view.Find(guest.Id), guest, true).Missing};
+        Stages extra;
+        for (uint16_t stage : {20, 30})
+        {
+            REQUIRE(job.Remaining.front() == stage);
+            job.Before = guest;
+            job.Advance();
+            live.Track(stage, 1);
+            REQUIRE_FALSE(job.Ready(.5, live.BlocksRepair()));
+            guest.Done.push_back(stage);
+            guest.Current = stage;
+            REQUIRE(live.Finish(stage));
+            REQUIRE(job.Ready(0, live.BlocksRepair()));
+            REQUIRE(job.Reconcile(guest, extra));
+        }
+        REQUIRE(job.Remaining.empty());
+        REQUIRE_FALSE(LiveQueue::ShouldDefer(true, false, Compare(owner, guest, true)));
+        guest.Done.push_back(live.Stages.front());
+        REQUIRE(guest.Done == Stages{10, 20, 30, 40});
+    }
+}
+
+TEST_CASE("An itemless pause and extending owner snapshots keep the live tail ordered", "[quest]")
+{
+    QuestProgress guest{GameId(0, 5), 10, true, false, false, {10}};
+    QuestProgress owner{guest.Id, 30, true, false, false, {10, 20, 30}};
+    Repair job{owner, Compare(owner, guest, true).Missing};
+    job.Before = guest;
+    job.Advance();
+    guest.Current = 20;
+    guest.Done.push_back(20);
+    LiveQueue live;
+    REQUIRE_FALSE(job.Ready(.25, live.BlocksRepair()));
+    live.AfterRepair = LiveQueue::ShouldDefer(true, true, {});
+    REQUIRE(live.AfterRepair);
+    live.Stages = {40, 50};
+    live.StopAfter = true;
+    REQUIRE_FALSE(live.BlocksRepair());
+    owner.Done.push_back(40);
+    owner.Current = 40;
+    REQUIRE(job.Refresh(owner));
+    REQUIRE(job.Refresh(owner));
+    REQUIRE(job.Remaining == Stages{30, 40});
+    REQUIRE(job.Ready(.25, live.BlocksRepair()));
+    Stages extra;
+    for (uint16_t stage : {30, 40})
+    {
+        REQUIRE(job.Reconcile(guest, extra));
+        REQUIRE(job.ValidFor(owner, Compare(owner, guest, true)));
+        REQUIRE(job.Remaining.front() == stage);
+        job.Advance();
+        guest.Current = stage;
+        guest.Done.push_back(stage);
+        REQUIRE(job.Ready(.5, live.BlocksRepair()));
+    }
+    REQUIRE(job.Reconcile(guest, extra));
+    REQUIRE(job.Remaining.empty());
+    std::erase_if(live.Stages, [&](uint16_t stage) { return Contains(guest, stage); });
+    REQUIRE(live.Stages == Stages{50});
+    REQUIRE(live.StopAfter);
+    REQUIRE(FinishRun(owner, guest) == Terminal::None);
+}
+
+TEST_CASE("Snapshot extensions do not grow manual choices or bypass the automatic budget", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 30, true, false, false, {10, 20, 30}};
+    Repair manual{owner, {20}, true, false, true};
+    Repair automatic{owner, {20, 30}};
+    automatic.Advance();
+    owner.Done.insert(owner.Done.end(), {40, 50, 60, 70, 80, 90, 100});
+    owner.Current = 100;
+    REQUIRE(manual.Refresh(owner));
+    REQUIRE(manual.Remaining == Stages{20});
+    REQUIRE(automatic.Refresh(owner));
+    REQUIRE(automatic.Limited);
+    REQUIRE(automatic.Remaining == Stages{30, 40, 50, 60, 70, 80, 90});
+    owner.Done.pop_back();
+    REQUIRE_FALSE(automatic.Refresh(owner)); // rollback
+    owner.Done.push_back(110);
+    REQUIRE_FALSE(manual.Refresh(owner)); // branch change
+}
+
+TEST_CASE("A missing snapshot or long busy interval cannot swallow a live stage or stop", "[quest]")
+{
+    LiveQueue live;
+    live.AfterRepair = LiveQueue::ShouldDefer(false, false, {});
+    live.Stages.push_back(40);
+    live.StopAfter = true;
+    REQUIRE_FALSE(live.ExpireDeferral(59));
+    REQUIRE(live.Defer());
+    live.Stages.push_back(50);
+    live.Track(30, 1);
+    REQUIRE_FALSE(live.ExpireDeferral(0));
+    REQUIRE(live.ExpireDeferral(1));
+    REQUIRE_FALSE(live.AfterRepair);
+    REQUIRE(live.BlocksRepair());
+    REQUIRE(live.Finish(30));
+    REQUIRE(live.Stages == Stages{40, 50});
+    REQUIRE(live.StopAfter);
+    REQUIRE_FALSE(live.ExpireDeferral(60));
+    REQUIRE_FALSE(live.Defer());
+}
+
+#include "../client/Services/MemorySession.h"
+#include <WorldOwner.h>
+#include <WorldStore.h>
+#include <Messages/NotifyQuestSync.h>
+#include <Messages/WorldMemoryRequest.h>
+
+TEST_CASE("One load, reconnect and owner rollback gate quest epochs and memory together", "[quest][worldmemory]")
+{
+    MemorySession owner, guest;
+    WorldOwner authority;
+    WorldMemoryState ledger;
+    WorldStore::ClockCheck checks;
+    using Result = WorldMemoryState::ClockResult;
+    View view;
+    NotifyQuestSync reply;
+    reply.Data.Kind = QuestSnapshot::Type::Snapshot;
+    reply.Data.Quests.push_back({GameId(0, 80), 10, true, false, false, {10}});
+    const auto deliver = [&](uint32_t aHello)
+    {
+        if (View::AcceptGate(guest.QuestNonce(), aHello, reply.Nonce) &&
+            authority.CanPublish(1, owner.Active))
+            view.Receive(reply.Data);
+    };
+    const auto join = [](MemorySession& aSession)
+    {
+        aSession.Reset();
+        REQUIRE_FALSE(aSession.QuestNonce());
+        aSession.Hello = true;
+        REQUIRE_FALSE(aSession.QuestNonce());
+        aSession.Snapshot(true, {}, {});
+        REQUIRE(aSession.QuestNonce() == aSession.Nonce);
+    };
+    REQUIRE(ledger.Bind(123));
+    REQUIRE(checks.Read({}, ledger, 10, true, 3) == Result::kNormal);
+    authority.Join(1);
+    join(owner);
+    join(guest);
+    REQUIRE_FALSE(authority.CanPublish(1, true));
+    authority.Confirmed = true;
+    reply.Nonce = guest.Nonce;
+    reply.Data.Epoch = 1;
+    view.Reset(1);
+    deliver(guest.Nonce);
+    REQUIRE(view.Received);
+    authority.Join(3);
+    REQUIRE_FALSE(authority.CanPublish(1, true));
+    REQUIRE_FALSE(authority.CanPublish(3, true));
+    authority.Leave(3);
+    REQUIRE_FALSE(authority.CanPublish(1, true));
+    authority.Confirmed = true;
+
+    // Load: revoke before discovery. No quest Hello until the new memory reply.
+    const uint32_t previous = guest.Nonce;
+    REQUIRE_FALSE(guest.QuestNonce(true));
+    guest.Reset(true);
+    view.NewSave();
+    WorldMemoryRequest loading;
+    loading.Kind = WorldMemoryRequest::Type::Loading;
+    loading.Nonce = guest.Nonce;
+    REQUIRE(loading.Valid());
+    guest.Hello = true;
+    REQUIRE_FALSE(guest.Accepts(previous, false));
+    REQUIRE_FALSE(guest.QuestNonce());
+    guest.Snapshot(true, {}, {});
+    view.Reset(2);
+    deliver(previous);
+    REQUIRE_FALSE(view.Received);
+    reply.Nonce = guest.Nonce;
+    deliver(guest.Nonce); // old quest epoch
+    REQUIRE_FALSE(view.Received);
+    reply.Data.Epoch = 2;
+    deliver(guest.Nonce);
+    REQUIRE(view.Received);
+
+    // Disconnect and reconnect to the same save.
+    view.Reset();
+    join(guest);
+    view.Reset(3);
+    reply.Data.Epoch = 3;
+    deliver(guest.Nonce); // previous connection's reply
+    REQUIRE_FALSE(view.Received);
+    reply.Nonce = guest.Nonce;
+    deliver(guest.Nonce);
+    REQUIRE(view.Received);
+    Buffer bytes(512);
+    Buffer::Writer writer(&bytes);
+    reply.SerializeRaw(writer);
+    Buffer packet(bytes.GetData(), writer.Size());
+    Buffer::Reader reader(&packet);
+    NotifyQuestSync decoded;
+    decoded.DeserializeRaw(reader);
+    REQUIRE(decoded.Nonce == guest.Nonce);
+    REQUIRE(decoded.Data == reply.Data);
+
+    // The guest has already passed the owner's quest stage. Never apply a
+    // second quest's otherwise safe suffix, a stale live queue or per-quest notices.
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / ("shared-load-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    REQUIRE(fs::create_directory(dir));
+    REQUIRE(checks.Read(dir, ledger, 20, false, 3) == Result::kNormal);
+    REQUIRE(ledger.RecordDeath({"sample.esp", 42}, ""));
+    owner.Reset(true);
+    authority.Confirmed = false;
+    view.Reset();
+    guest.Snapshot(false, {}, {});
+    REQUIRE_FALSE(authority.CanPublish(1, owner.Active));
+    owner.Hello = true;
+    authority.Confirmed = true;
+    REQUIRE(checks.Read(dir, ledger, 12, true, 3) == Result::kUnconfirmed);
+    REQUIRE_FALSE(authority.CanPublish(1, !ledger.IsPaused()));
+    REQUIRE_FALSE(guest.QuestNonce());
+    REQUIRE(checks.Read(dir, ledger, 12.001, false, 3) == Result::kRolledBack);
+    REQUIRE_FALSE(ledger.IsDead({"sample.esp", 42}));
+    owner.Snapshot(true, {}, {42});
+    guest.Snapshot(true, {}, {42});
+    REQUIRE(authority.CanPublish(1, owner.Active));
+    int notices = 0;
+    view.Reset(4);
+    reply.Data.Epoch = 4;
+    reply.Data.Quests.push_back({GameId(0, 81), 20, true, false, false, {10, 20}});
+    for (int i = 0; i < 3; ++i)
+    {
+        notices += guest.HoldAfterRollback(true);
+        deliver(guest.Nonce);
+    }
+    REQUIRE(notices == 1);
+    REQUIRE_FALSE(view.Received);
+    REQUIRE_FALSE(guest.QuestNonce());
+    guest.Reset();
+    guest.Hello = true;
+    guest.Snapshot(true, {}, {42});
+    REQUIRE_FALSE(guest.QuestNonce()); // reconnect does not discharge the hold
+    guest.Reset(true);
+    guest.Hello = true;
+    guest.Snapshot(true, {}, {42});
+    REQUIRE(guest.QuestNonce());
+    fs::remove_all(dir);
+}

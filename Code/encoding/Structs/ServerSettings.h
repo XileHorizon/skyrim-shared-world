@@ -23,4 +23,6 @@ struct ServerSettings
     // Hearthfire houses belong to whoever the server says, even if a guest's save claims otherwise.
     bool SharedHouses{};
     bool WorldMemory{};
+    bool SharedQuests{};
+    bool SyncMiscQuests{};
 };

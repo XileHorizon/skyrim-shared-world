@@ -2,22 +2,26 @@
 
 #include <Events/PacketEvent.h>
 #include <Structs/GameId.h>
+#include <Services/PartyService.h>
 
 struct World;
 struct UpdateEvent;
 struct RequestQuestUpdate;
 
-/**
- * @brief Dispatch quest sync messages.
- *
- * This service is currently not in use.
- */
+struct QuestSyncRequest;
 class QuestService
 {
 public:
     QuestService(World& aWorld, entt::dispatcher& aDispatcher);
 
+    static bool Enabled() noexcept;
+    static bool SyncMisc() noexcept;
+    void Reset(PartyService::Party& aParty) noexcept;
+
 private:
+    void OnSync(const PacketEvent<QuestSyncRequest>& acMessage) noexcept;
+    uint32_t m_epoch{};
+    entt::scoped_connection m_syncConnection;
     void OnQuestChanges(const PacketEvent<RequestQuestUpdate>& aChanges) noexcept;
 
     World& m_world;

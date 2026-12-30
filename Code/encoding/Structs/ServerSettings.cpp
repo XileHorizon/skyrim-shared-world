@@ -5,7 +5,7 @@ using TiltedPhoques::Serialization;
 
 bool ServerSettings::operator==(const ServerSettings& acRhs) const noexcept
 {
-    return Difficulty == acRhs.Difficulty && GreetingsEnabled == acRhs.GreetingsEnabled && PvpEnabled == acRhs.PvpEnabled && SyncPlayerHomes == acRhs.SyncPlayerHomes && DeathSystemEnabled == acRhs.DeathSystemEnabled && AutoPartyJoin == acRhs.AutoPartyJoin && ConsoleCommandsAllowed == acRhs.ConsoleCommandsAllowed && ReviveWindow == acRhs.ReviveWindow && SharedHouses == acRhs.SharedHouses && WorldMemory == acRhs.WorldMemory;
+    return Difficulty == acRhs.Difficulty && GreetingsEnabled == acRhs.GreetingsEnabled && PvpEnabled == acRhs.PvpEnabled && SyncPlayerHomes == acRhs.SyncPlayerHomes && DeathSystemEnabled == acRhs.DeathSystemEnabled && SyncPlayerCalendar == acRhs.SyncPlayerCalendar && AutoPartyJoin == acRhs.AutoPartyJoin && ConsoleCommandsAllowed == acRhs.ConsoleCommandsAllowed && ReviveWindow == acRhs.ReviveWindow && SharedHouses == acRhs.SharedHouses && WorldMemory == acRhs.WorldMemory && SharedQuests == acRhs.SharedQuests && SyncMiscQuests == acRhs.SyncMiscQuests;
 }
 
 bool ServerSettings::operator!=(const ServerSettings& acRhs) const noexcept
@@ -26,6 +26,8 @@ void ServerSettings::Serialize(TiltedPhoques::Buffer::Writer& aWriter) const noe
     Serialization::WriteFloat(aWriter, ReviveWindow);
     Serialization::WriteBool(aWriter, SharedHouses);
     Serialization::WriteBool(aWriter, WorldMemory);
+    Serialization::WriteBool(aWriter, SharedQuests);
+    Serialization::WriteBool(aWriter, SyncMiscQuests);
 }
 
 void ServerSettings::Deserialize(TiltedPhoques::Buffer::Reader& aReader) noexcept
@@ -41,4 +43,6 @@ void ServerSettings::Deserialize(TiltedPhoques::Buffer::Reader& aReader) noexcep
     ReviveWindow = Serialization::ReadFloat(aReader);
     SharedHouses = Serialization::ReadBool(aReader);
     WorldMemory = Serialization::ReadBool(aReader);
+    SharedQuests = Serialization::ReadBool(aReader);
+    SyncMiscQuests = Serialization::ReadBool(aReader);
 }

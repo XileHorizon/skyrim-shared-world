@@ -24,6 +24,9 @@ struct PartyService
         uint32_t LeaderPlayerId;
         Vector<Player*> Members;
         GameId CachedWeather{};
+        uint32_t QuestEpoch{};
+        bool QuestOpen{};
+        TiltedPhoques::Set<GameId> StoppedQuests{};
         // Stages each quest reached since it started, as relayed to the party
         Map<GameId, TiltedPhoques::Set<uint16_t>> QuestStages{};
     };
@@ -38,6 +41,8 @@ struct PartyService
     bool IsPlayerLeader(const Player* const apPlayer) const noexcept;
     Party* GetPlayerParty(Player* const apPlayer) noexcept;
 
+    void RefreshQuestAuthority() noexcept;
+
 protected:
     void OnUpdate(const UpdateEvent& acEvent) noexcept;
     void OnPlayerJoin(const PlayerJoinEvent& acEvent) noexcept;
@@ -51,7 +56,7 @@ protected:
     void RemovePlayerFromParty(Player* apPlayer) noexcept;
 
     void BroadcastPlayerList(Player* apPlayer = nullptr) const noexcept;
-    void BroadcastPartyInfo(uint32_t aPartyId) const noexcept;
+    void BroadcastPartyInfo(uint32_t aPartyId) noexcept;
 
 private:
     World& m_world;

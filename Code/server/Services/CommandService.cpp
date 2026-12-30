@@ -1,4 +1,5 @@
 #include <Services/CommandService.h>
+#include <Services/WorldMemoryService.h>
 
 #include <Components.h>
 #include <GameServer.h>
@@ -27,7 +28,7 @@ void CommandService::OnSetTimeCommand(const PacketEvent<SetTimeCommandRequest>& 
 {
     NotifySetTimeResult response{};
 
-    const auto cPlayerId = static_cast<uint32_t>(acMessage.Packet.PlayerId);
+    const auto cPlayerId = QuestService::Enabled() ? acMessage.pPlayer->GetId() : static_cast<uint32_t>(acMessage.Packet.PlayerId);
 
     // Admin override: always allowed
     for (const auto session : GameServer::Get()->GetAdminSessions())
@@ -48,7 +49,10 @@ void CommandService::OnSetTimeCommand(const PacketEvent<SetTimeCommandRequest>& 
 
     // Party leader allowed on private servers only
     const auto* pPartyService = &m_world.GetPartyService();
-    if (pPartyService->IsPlayerLeader(acMessage.pPlayer) && !bAnnounceServer)
+    auto* pParty = m_world.GetPartyService().GetPlayerParty(acMessage.pPlayer);
+    const bool cShared = QuestService::Enabled() && pParty &&
+        m_world.ctx().at<WorldMemoryService>().Verified(pParty->LeaderPlayerId);
+    if ((pPartyService->IsPlayerLeader(acMessage.pPlayer) || cShared) && !bAnnounceServer)
     {
         const auto cHours = static_cast<int>(acMessage.Packet.Hours);
         const auto cMinutes = static_cast<int>(acMessage.Packet.Minutes);

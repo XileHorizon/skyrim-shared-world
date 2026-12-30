@@ -23,6 +23,7 @@ struct WorldMemoryService final : BSTEventSink<TESLoadGameEvent>, BSTEventSink<T
     bool Managed(Actor* apActor) const noexcept;
     void Observe(Actor* apActor) noexcept;
     void BeforeDiscovery() noexcept;
+    uint32_t QuestNonce() const noexcept { return m_enabled ? m_session.QuestNonce(m_loaded) : 0; }
 
 private:
     BSTEventResult OnEvent(const TESLoadGameEvent*, const EventDispatcher<TESLoadGameEvent>*) override;
@@ -32,7 +33,7 @@ private:
     void OnConnected(const ConnectedEvent&) noexcept;
     void OnDisconnected(const DisconnectedEvent&) noexcept;
     void OnNotify(const NotifyWorldMemory& acMessage) noexcept;
-    void Forget() noexcept;
+    void Forget(bool aNewSave = false) noexcept;
 
     World& m_world;
     TransportService& m_transport;

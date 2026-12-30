@@ -1,4 +1,5 @@
 ﻿#include <Components.h>
+#include <Services/QuestService.h>
 #include <GameServer.h>
 #include <Services/WorldMemoryService.h>
 #include <Packet.hpp>
@@ -154,6 +155,8 @@ ServerSettings GetSettings()
     settings.SyncPlayerHomes = bSyncPlayerHomes;
     settings.SharedHouses = bSharedHouses;
     settings.WorldMemory = GameServer::Get()->GetWorld().ctx().at<WorldMemoryService>().Enabled();
+    settings.SharedQuests = QuestService::Enabled();
+    settings.SyncMiscQuests = QuestService::SyncMisc();
     settings.DeathSystemEnabled = bEnableDeathSystem;
     settings.SyncPlayerCalendar = bSyncPlayerCalendar;
     settings.AutoPartyJoin = bAutoPartyJoin;
