@@ -16,6 +16,7 @@ struct WorldMemoryRequest final : ClientMessage
         Clock, // Clock, every few seconds
         Death, // Id and Name
         Loading, // revoke the previous save before the next settled Hello
+        LoadedDead, // verified owner confirms a corpse present at load
         Count
     };
 
@@ -29,7 +30,7 @@ struct WorldMemoryRequest final : ClientMessage
     void SerializeRaw(TiltedPhoques::Buffer::Writer& aWriter) const noexcept override;
     void DeserializeRaw(TiltedPhoques::Buffer::Reader& aReader) noexcept override;
 
-    bool operator==(const WorldMemoryRequest& acRhs) const noexcept { return GetOpcode() == acRhs.GetOpcode() && Nonce == acRhs.Nonce && Identity == acRhs.Identity && Entity == acRhs.Entity && Epoch == acRhs.Epoch && Kind == acRhs.Kind && Clock == acRhs.Clock && Id == acRhs.Id && Name == acRhs.Name; }
+    bool operator==(const WorldMemoryRequest& acRhs) const noexcept { return GetOpcode() == acRhs.GetOpcode() && Nonce == acRhs.Nonce && Identity == acRhs.Identity && Entity == acRhs.Entity && Epoch == acRhs.Epoch && Kind == acRhs.Kind && Clock == acRhs.Clock && Load == acRhs.Load && Id == acRhs.Id && Name == acRhs.Name; }
 
     bool Valid() const noexcept;
     uint32_t Nonce{};
@@ -38,6 +39,7 @@ struct WorldMemoryRequest final : ClientMessage
     uint32_t Epoch{};
     Type Kind{Type::Count};
     float Clock{}; // days passed in this playthrough
+    float Load{-1}; // first main-thread save frame; Hello only
     GameId Id{};   // the character's reference
     String Name{};
 };

@@ -29,8 +29,13 @@ struct WorldMemoryState
     // One game minute.
     static constexpr double kMargin = 1.0 / 1440.0;
 
+    // A 3s sampling window at the maximum supported 60x, plus the same
+    // six game seconds of scheduling slack allowed by clock validation.
+    static constexpr double kSample = 186.0 / 86400.0;
+    bool HasLaterDeaths(double aDays) const noexcept;
+    bool ConfirmCorpse(const Key& acKey, double aLoad, bool aVerified);
     // The owner's clock. aNewSession: they just joined.
-    ClockResult OwnerClock(double aDays, bool aNewSession, double aElapsedSeconds = 3.0, bool aCommit = true);
+    ClockResult OwnerClock(double aDays, bool aNewSession, double aElapsedSeconds = 3.0, bool aCommit = true, double aLoad = -1);
     static constexpr size_t kMaxRecords = 16384;
     static bool ValidKey(const Key& acKey, bool aLite = false);
     static std::string Canonical(std::string aPlugin);
@@ -50,7 +55,7 @@ struct WorldMemoryState
     // Remembers a death. False if it was known already or memory is off (no owner seen yet, or paused).
     bool RecordDeath(const Key& acKey, const std::string& acName);
     // Undoes everything after aDays; whoever died since is listed as alive again.
-    void RollBackTo(double aDays);
+    void RollBackTo(double aDays, bool aExactLoad = false);
     // Takes the deaths of another (older) memory, keeping our own clock. Whoever is dead now but not there is alive again.
     void RestoreFrom(const WorldMemoryState& acOther);
 

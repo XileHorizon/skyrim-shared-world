@@ -9,6 +9,7 @@
 #include <Messages/WorldMemoryRequest.h>
 #include <Services/WorldPlugins.h>
 #include <Setting.h>
+#include <algorithm>
 
 namespace
 {
@@ -123,11 +124,12 @@ void WorldMemoryService::OnRequest(const PacketEvent<WorldMemoryRequest>& acPack
     {
         if (m_players.contains(id) && msg.Nonce <= m_players.at(id).Nonce)
             return;
-        m_players[id] = WorldPeer{msg.Nonce};
+        m_players[id] = WorldPeer{msg.Nonce, false, msg.Load};
     }
     if (!m_players.contains(id) || m_players.at(id).Nonce != msg.Nonce)
         return;
-    if (msg.Kind != WorldMemoryRequest::Type::Death)
+    const bool corpse = msg.Kind == WorldMemoryRequest::Type::LoadedDead;
+    if (!corpse && msg.Kind != WorldMemoryRequest::Type::Death)
     {
         if (!m_invalid && m_owner.Sole(id))
             HandleClock(player, msg, hello);
@@ -149,12 +151,18 @@ void WorldMemoryService::OnRequest(const PacketEvent<WorldMemoryRequest>& acPack
         return;
     if (!m_state.IsDead(key))
     {
-        if (!m_state.RecordDeath(key, msg.Name.c_str()))
+        if (corpse)
+        {
+            if (!m_recheck.contains(key) || !m_state.ConfirmCorpse(key, m_players.at(id).ConfirmedLoad, Verified(id)))
+                return;
+        }
+        else if (!m_state.RecordDeath(key, msg.Name.c_str()))
         {
             m_invalid = true;
             Broadcast("World memory full. Paused; check server.");
             return;
         }
+        m_recheck.erase(key);
         if (!Save())
         {
             Broadcast("World memory write failed; paused until saved.");
@@ -212,11 +220,25 @@ void WorldMemoryService::HandleClock(Player& aPlayer, const WorldMemoryRequest& 
     m_ambiguous = false;
     m_owner.Confirmed = true;
     const bool failed = m_check.BackupFailed;
-    const auto result = m_check.Read(m_root, m_state, acMessage.Clock, fresh, elapsed);
+    auto& peer = m_players.at(aPlayer.GetId());
+    if (fresh)
+        m_recheck.clear();
+    const auto result = m_check.Read(m_root, m_state, acMessage.Clock, fresh, elapsed, peer.Load, peer.Reconnect);
     if (m_check.BackupFailed && (!failed || aHello))
     {
         Broadcast("Backup failed. World memory paused; rollback not applied.");
         return;
+    }
+    const bool changed = result == State::ClockResult::kRolledBack && !m_check.Undone.empty();
+    if (result == State::ClockResult::kRolledBack || result == State::ClockResult::kNormal)
+    {
+        if (peer.Load >= 0)
+        {
+            peer.ConfirmedLoad = peer.Load;
+            m_recheck = std::move(m_check.Undone);
+            peer.Load = -1;
+        }
+        peer.Reconnect = false;
     }
     if (result == State::ClockResult::kRolledBack && QuestService::Enabled())
     {
@@ -237,8 +259,7 @@ void WorldMemoryService::HandleClock(Player& aPlayer, const WorldMemoryRequest& 
         // checking/ready HUD lines on top of the guest's quest summary.
         if (Active())
         {
-            const bool rolledBack = result == State::ClockResult::kRolledBack;
-            Broadcast(rolledBack ? "World rolled back. No NPCs reset." : "World memory active.", !rolledBack);
+            Broadcast(changed ? "World rolled back. No NPCs reset." : "", !changed);
         }
         else
         {
@@ -268,7 +289,13 @@ void WorldMemoryService::Notify(Player& aPlayer, WorldPeer& aPeer, const char* a
             }
             return true;
         };
-        if (mods.Valid && convert(m_state.Dead(), msg.Dead) && convert(m_state.Undone(), msg.Undone))
+        auto undone = m_state.Undone();
+        if (m_owner.Sole(aPlayer.GetId()) && aPeer.ConfirmedLoad >= 0 && !m_recheck.empty())
+        {
+            const auto end = std::partition(undone.begin(), undone.end(), [&](const auto& key) { return m_recheck.contains(key); });
+            msg.CheckCorpses = static_cast<uint16_t>(end - undone.begin());
+        }
+        if (mods.Valid && convert(m_state.Dead(), msg.Dead) && convert(undone, msg.Undone))
         {
             msg.Mode = Mode::Active;
             // Defer the guest's one notice until it has an owner snapshot
@@ -279,6 +306,7 @@ void WorldMemoryService::Notify(Player& aPlayer, WorldPeer& aPeer, const char* a
         }
         else
         {
+            msg.CheckCorpses = 0;
             msg.Dead.clear();
             msg.Undone.clear();
             msg.Note = "World memory paused: missing or ambiguous plugins.";
@@ -337,7 +365,10 @@ void WorldMemoryService::CheckRestore() noexcept
         Broadcast("Restore saved but request remains. Paused; remove request and restart.");
     }
     else if (result == Result::Applied)
+    {
+        m_recheck.clear();
         Broadcast("Shared world restored. Load matching saves.");
+    }
     else if (wasPending != m_restorePending)
         Broadcast(m_restorePending ? "Restore pending. Check the file, owner and backup directory." : "Restore request withdrawn.");
 }

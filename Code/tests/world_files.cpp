@@ -303,3 +303,77 @@ TEST_CASE("A legacy ledger needs an explicit enrollment too", "[worldfiles][worl
     REQUIRE(Enroll(scratch.Dir, state, 29) == RestoreResult::Applied);
     REQUIRE(state.Identity() == 29);
 }
+
+TEST_CASE("Save clock cuts through delayed readings and late stamps, including after restart", "[worldmemory][loadclock]")
+{
+    using Result = WorldMemoryState::ClockResult;
+    Scratch scratch;
+    const WorldMemoryState::Key key{"sample.esp", 42};
+    for (double scale : {1., 20., 60.})
+    for (double gap : {1., 3., 5., 10., 60.})
+    for (bool before : {false, true})
+    {
+        CAPTURE(scale, gap, before);
+        WorldMemoryState state, restarted;
+        WorldStore::ClockCheck check;
+        const auto day = [scale](double seconds) { return double(float(10. + seconds * scale / 86400.)); };
+        state.OwnerClock(9, true);
+        state.OwnerClock(day(before ? -1 : -2), false);
+        REQUIRE(state.RecordDeath(key, ""));
+        state.OwnerClock(day(gap), false);
+        REQUIRE(restarted.FromText(state.ToText()));
+        REQUIRE(check.Read(scratch.Dir, restarted, day(2), true, 3, day(0)) == Result::kUnconfirmed);
+        REQUIRE(restarted.IsDead(key));
+        REQUIRE(check.Read(scratch.Dir, restarted, day(5), false, 3, day(0)) == Result::kRolledBack);
+        REQUIRE(check.Undone.contains(key));
+        REQUIRE_FALSE(restarted.IsDead(key));
+        REQUIRE_FALSE(restarted.ConfirmCorpse(key, day(0), false));
+        if (before)
+            REQUIRE(restarted.ConfirmCorpse(key, day(0), true));
+        REQUIRE(restarted.IsDead(key) == before);
+        REQUIRE(state.FromText(restarted.ToText()));
+        REQUIRE(state.IsDead(key) == before);
+    }
+}
+
+TEST_CASE("Exact save cutoff retains away deaths and never rolls back on reconnect alone", "[worldmemory][loadclock]")
+{
+    using Result = WorldMemoryState::ClockResult;
+    Scratch scratch;
+    WorldMemoryState state;
+    WorldStore::ClockCheck check;
+    const WorldMemoryState::Key away{"sample.esp", 42}, recent{"sample.esp", 43};
+    REQUIRE(check.Read(scratch.Dir, state, 10.001, true, 3, 10.) == Result::kNormal);
+    state.OwnerLeft();
+    REQUIRE(state.RecordDeath(away, ""));
+    REQUIRE(check.Read(scratch.Dir, state, 11., true, 3, -1, true) == Result::kNormal);
+    REQUIRE(state.RecordDeath(recent, ""));
+    state.OwnerLeft();
+    REQUIRE(check.Read(scratch.Dir, state, 10., true, 3, -1, true) == Result::kUnconfirmed);
+    REQUIRE(check.Read(scratch.Dir, state, 10., false, 3, -1, true) == Result::kRefused);
+    REQUIRE(state.IsDead(recent));
+    REQUIRE(check.Read(scratch.Dir, state, 10., true, 3, 10.) == Result::kUnconfirmed);
+    REQUIRE(check.Read(scratch.Dir, state, 10., false, 3, 10.) == Result::kRolledBack);
+    REQUIRE(state.IsDead(away));
+    REQUIRE_FALSE(state.IsDead(recent));
+    REQUIRE(check.Read(scratch.Dir, state, 10., true, 3, 9.) == Result::kRefused);
+}
+
+TEST_CASE("Delayed first reading cannot retain post-save deaths", "[worldmemory][loadclock]")
+{
+    Scratch scratch;
+    for (double stamp : {0., 1., 2., 3., 5., 10.})
+    {
+        WorldMemoryState state;
+        WorldStore::ClockCheck check;
+        const auto d = [](double minutes) { return 10. + minutes / 1440.; };
+        state.OwnerClock(9, true);
+        state.OwnerClock(d(stamp), false);
+        REQUIRE(state.RecordDeath({"sample.esp", 42}, ""));
+        state.OwnerClock(d(20), false);
+        state.OwnerLeft();
+        REQUIRE(check.Read(scratch.Dir, state, d(1), true, 3, d(0)) == WorldMemoryState::ClockResult::kUnconfirmed);
+        REQUIRE(check.Read(scratch.Dir, state, d(2), false, 3, d(0)) == WorldMemoryState::ClockResult::kRolledBack);
+        REQUIRE(state.Dead().empty());
+    }
+}

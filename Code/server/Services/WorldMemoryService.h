@@ -45,6 +45,7 @@ private:
     WorldMemoryState m_state;
     WorldOwner m_owner;
     std::set<uint32_t> m_rollbackNotices;
+    std::set<WorldMemoryState::Key> m_recheck;
     std::map<uint32_t, WorldPeer> m_players;
     std::filesystem::path m_root;
     std::string m_ownerName;

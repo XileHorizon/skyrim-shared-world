@@ -35,21 +35,23 @@ unavailable. Loading a game clears old live deduplication history so the
 owner can reach the same stages again. Snapshots and catch-up still require
 the verified owner and a fresh view of the loaded game.
 
-The rollback margin is **one game minute** (1/1440 day), not one wall minute.
-Both consistent readings must still be more than that far behind the last
-owner clock. Readings must be 1–12 real seconds apart, nondecreasing, and
-advance by no more than 60 game seconds per real second plus 6 game seconds.
-A save over one game minute before the first recorded clock pauses memory
-instead. A failed backup also prevents rollback.
+A load captures the save clock on the first main-thread frame, before the
+settling delay. The server checks two nondecreasing readings 1–12 seconds
+apart (up to 60 game seconds per real second plus 6 seconds of slack).
+A save over one game minute before the first recorded clock pauses memory.
+A failed backup also prevents rollback. With no load clock, periodic clock
+checks retain the one-game-minute detection margin; a stale reconnect alone
+pauses rather than undoing anything.
 
-At the default 20× scale, a minute of uninterrupted play is 20 game minutes.
-After a verified backup, deaths stamped more than one game minute after the
-first confirmed reading (clamped to the start of memory) are forgotten. Older
-deaths remain recorded. No NPCs are resurrected. An out-of-step corpse can
-still produce a named warning. Plot ownership stays put; a plot owner's
-older save can change which pieces are shown.
+After a verified backup, deaths stamped strictly after the load clock are
+forgotten. Online stamps include a 3-second sample at up to 60× plus 6 game
+seconds of slack. This can forget a death just before the save; the verified
+owner can confirm a still-dead NPC under current actor authority. Deaths
+while the owner is away count at session start. No NPCs are resurrected.
+An out-of-step corpse can still produce a named warning. Plot ownership
+stays put; a plot owner's older save can change which pieces are shown.
 
-Guests get one summary of quests ahead when a fresh owner snapshot arrives.
+Guests ahead on any quests get one summary when a fresh owner snapshot arrives.
 Loading a matching save is optional. No quest is rewound and no guest history
 is sent back to the owner. Already reached stages are skipped as the owner
 replays them. Newly reached live stages still sync both ways, and safe

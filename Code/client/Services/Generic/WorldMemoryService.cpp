@@ -153,6 +153,7 @@ void WorldMemoryService::Forget() noexcept
 {
     m_session.Reset();
     m_loadingNotice = false;
+    m_checkCorpses.clear();
     m_nextClock = m_nextScan = m_readySince = {};
 }
 
@@ -228,6 +229,13 @@ void WorldMemoryService::OnNotify(const NotifyWorldMemory& acMessage) noexcept
         return;
     }
     m_session.Snapshot(acMessage.Mode == Mode::Active, std::move(dead), std::move(undone));
+    if (m_session.Active)
+    {
+        m_loadClock = -1;
+        m_checkCorpses.clear();
+        for (size_t i = 0; i < acMessage.CheckCorpses; ++i)
+            m_checkCorpses.insert(mods.GetGameId(acMessage.Undone[i]));
+    }
     if (acMessage.OwnerRolledBack)
         m_session.RollbackNotice = true;
     if (!acMessage.Note.empty())
@@ -239,6 +247,9 @@ void WorldMemoryService::BeforeDiscovery() noexcept
     if (m_loaded.exchange(false))
     {
         Forget();
+        // Before calendar advancement, even when the load preceded connection.
+        const auto* time = TimeData::Get();
+        m_loadClock = time && time->GameDaysPassed ? time->GameDaysPassed->f : -2;
         m_loadingNotice = m_enabled;
         if (m_enabled)
             for (auto entity : m_world.view<RemoteComponent>())
@@ -275,6 +286,8 @@ void WorldMemoryService::OnUpdate(const UpdateEvent&) noexcept
         WorldMemoryRequest request;
         request.Nonce = m_session.Nonce;
         request.Kind = m_session.Hello ? WorldMemoryRequest::Type::Clock : WorldMemoryRequest::Type::Hello;
+        if (!m_session.Hello)
+            request.Load = m_loadClock;
         request.Identity = Identity();
         request.Clock = time && time->GameDaysPassed ? time->GameDaysPassed->f : -1;
         if (!request.Valid())
@@ -284,6 +297,7 @@ void WorldMemoryService::OnUpdate(const UpdateEvent&) noexcept
             ++m_session.Nonce;
             request.Nonce = m_session.Nonce;
             request.Kind = WorldMemoryRequest::Type::Hello;
+            request.Load = -1;
             request.Identity = 0;
             request.Clock = 0;
         }
@@ -353,11 +367,12 @@ void WorldMemoryService::OnUpdate(const UpdateEvent&) noexcept
         const char* name = npc->fullName.value.AsAscii();
         if (dead)
         {
-            if (obs.Pending && local && local->OwnershipEpoch && !remote && actor->GetExtension()->IsLocal())
+            const bool corpse = m_checkCorpses.contains(id) && !obs.Pending && !obs.Attempts;
+            if ((obs.Pending || corpse) && local && local->OwnershipEpoch && !remote && actor->GetExtension()->IsLocal())
             {
                 WorldMemoryRequest request;
                 request.Nonce = m_session.Nonce;
-                request.Kind = WorldMemoryRequest::Type::Death;
+                request.Kind = corpse ? WorldMemoryRequest::Type::LoadedDead : WorldMemoryRequest::Type::Death;
                 request.Entity = local->Id;
                 request.Epoch = local->OwnershipEpoch;
                 if (name && std::char_traits<char>::length(name) <= 128)
@@ -366,7 +381,7 @@ void WorldMemoryService::OnUpdate(const UpdateEvent&) noexcept
                 const bool mapped = mods.GetServerModId(id, request.Id) && mods.GetGameId(request.Id) == id;
                 if (obs.Reports < 10 && ++obs.Reports == 10)
                     Warn(obs, id, name, "Death not acknowledged yet; retrying.");
-                if (!m_session.Report(id, !remote, mapped) || !request.Valid() || !m_transport.Send(request))
+                if (!(corpse ? mapped : m_session.Report(id, !remote, mapped)) || !request.Valid() || !m_transport.Send(request))
                     Warn(obs, id, name, "Death not saved yet; retrying.");
             }
             else if (obs.Pending)

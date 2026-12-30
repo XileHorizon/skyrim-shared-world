@@ -42,6 +42,8 @@ private:
     std::atomic_bool m_enabled{};
     std::atomic_bool m_loaded{};
     bool m_loadingNotice{};
+    float m_loadClock{-1};
+    std::set<uint32_t> m_checkCorpses;
     std::mutex m_eventLock;
     std::set<uint32_t> m_events;
     std::chrono::steady_clock::time_point m_readySince{};

@@ -43,6 +43,11 @@ TEST_CASE("World memory packets are atomic, bounded and nonce-bound", "[worldmem
     msg.OwnerRolledBack = true;
     CheckWire(msg);
     msg.OwnerRolledBack = false;
+    msg.CheckCorpses = 2;
+    REQUIRE_FALSE(msg.Valid());
+    msg.CheckCorpses = 1;
+    CheckWire(msg);
+    msg.CheckCorpses = 0;
     msg.Undone.resize(16385);
     CheckWire(msg);
     msg.Undone.clear();
@@ -76,6 +81,11 @@ TEST_CASE("World memory packets are atomic, bounded and nonce-bound", "[worldmem
     request.Identity = 0x123456789abcdef0ull;
     request.Clock = 128.75f;
     CheckWire(request);
+    request.Load = 128.5f;
+    CheckWire(request);
+    request.Load = 129;
+    REQUIRE_FALSE(request.Valid());
+    request.Load = -1;
     request.Kind = WorldMemoryRequest::Type::Clock;
     CheckWire(request);
     request.Kind = WorldMemoryRequest::Type::Death;
@@ -85,6 +95,8 @@ TEST_CASE("World memory packets are atomic, bounded and nonce-bound", "[worldmem
     request.Entity = 32768;
     request.Id = GameId(4, 42);
     request.Name.assign(128, 'a');
+    CheckWire(request);
+    request.Kind = WorldMemoryRequest::Type::LoadedDead;
     CheckWire(request);
     request.Name.push_back('b');
     REQUIRE_FALSE(request.Valid());

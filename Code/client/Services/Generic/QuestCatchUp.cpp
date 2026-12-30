@@ -331,6 +331,8 @@ void QuestService::SummarizeRollback() noexcept
             m_view.RollbackAhead.insert(pQuest->formID);
     }
     const size_t count = m_view.RollbackAhead.size();
+    if (!count)
+        return;
     Reply(fmt::format("Owner rolled back. You're ahead on {} quest{}. Loading a matching save is optional.",
                       count, count == 1 ? "" : "s"));
 }

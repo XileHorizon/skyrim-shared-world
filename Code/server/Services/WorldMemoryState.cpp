@@ -8,16 +8,24 @@
 #include <locale>
 #include <sstream>
 
-WorldMemoryState::ClockResult WorldMemoryState::OwnerClock(const double aDays, const bool aNewSession, const double aElapsedSeconds, const bool aCommit)
+WorldMemoryState::ClockResult WorldMemoryState::OwnerClock(const double aDays, const bool aNewSession, const double aElapsedSeconds, const bool aCommit, const double aLoad)
 {
     if (!std::isfinite(aDays) || aDays < 0.0)
         return m_paused ? ClockResult::kRefused : ClockResult::kNormal;
 
     m_ownerOnline = true;
 
+    const bool loading = aLoad >= 0;
+    if ((loading && (!std::isfinite(aLoad) || aLoad > aDays)) || (HasClock() && loading && aLoad < m_first - kMargin))
+    {
+        m_paused = true;
+        m_low = -1;
+        return ClockResult::kRefused;
+    }
     if (!HasClock())
     {
-        m_first = m_clock = m_sessionStart = aDays;
+        m_first = m_sessionStart = loading ? aLoad : aDays;
+        m_clock = aDays;
         return ClockResult::kNormal;
     }
 
@@ -27,7 +35,7 @@ WorldMemoryState::ClockResult WorldMemoryState::OwnerClock(const double aDays, c
         m_paused = true;
         return ClockResult::kRefused;
     }
-    const bool older = aDays < m_clock - kMargin;
+    const bool older = loading ? aLoad < m_clock || HasLaterDeaths(aLoad) : aDays < m_clock - kMargin;
     // In the server's preview phase, even a jump back to the present must
     // settle before we release the pending list. No commit is needed on recovery.
     if (older || (!aCommit && m_paused))
@@ -48,16 +56,16 @@ WorldMemoryState::ClockResult WorldMemoryState::OwnerClock(const double aDays, c
         if (!aCommit)
             return ClockResult::kRolledBack;
         m_paused = false;
-        RollBackTo(std::max(m_first, m_low));
+        RollBackTo(loading ? aLoad : std::max(m_first, m_low), loading);
         m_clock = std::max(m_first, aDays);
-        m_sessionStart = std::max(m_first, m_low);
+        m_sessionStart = std::max(m_first, loading ? aLoad : m_low);
         m_low = -1.0;
         return ClockResult::kRolledBack;
     }
 
     m_low = -1.0;
     if (aNewSession || m_paused)
-        m_sessionStart = std::max(m_first, aDays);
+        m_sessionStart = std::max(m_first, loading ? aLoad : aDays);
     m_paused = false;
     if (aDays > m_clock)
         m_clock = std::max(m_first, aDays);
@@ -76,7 +84,7 @@ double WorldMemoryState::Stamp() const noexcept
     // While the owner is away their clock stands still, and they usually come back a little before it: the last
     // minutes they didn't save. That must not undo what others did meanwhile, so it counts as done when their last
     // session began. Only an owner save from before that session undoes it.
-    return m_ownerOnline ? m_clock : m_sessionStart;
+    return m_ownerOnline ? m_clock + kSample : m_sessionStart;
 }
 
 std::string WorldMemoryState::Canonical(std::string aPlugin)
@@ -126,13 +134,34 @@ bool WorldMemoryState::RecordDeath(const Key& acKey, const std::string& acName)
     return true;
 }
 
-void WorldMemoryState::RollBackTo(const double aDays)
+bool WorldMemoryState::HasLaterDeaths(double aDays) const noexcept
 {
+    return std::any_of(m_records.begin(), m_records.end(), [aDays](const auto& entry) {
+        return entry.second.Dead && entry.second.Stamp > aDays;
+    });
+}
+
+bool WorldMemoryState::ConfirmCorpse(const Key& acKey, double aLoad, bool aVerified)
+{
+    const auto it = m_records.find(acKey);
+    if (!aVerified || !m_ownerOnline || m_paused || aLoad < 0 || std::max(m_first, aLoad) != m_sessionStart ||
+        it == m_records.end() || it->second.Dead)
+        return false;
+    it->second.Dead = true;
+    it->second.Stamp = m_sessionStart;
+    return true;
+}
+
+void WorldMemoryState::RollBackTo(const double aDays, bool aExactLoad)
+{
+    // With only periodic readings, retain the legacy last-sample tolerance.
+    // An explicit load instead cuts at L itself, even within a single sample.
+    const double cutoff = aExactLoad ? aDays : aDays + kMargin + kSample;
     for (auto& [key, record] : m_records)
     {
-        if (record.Dead && record.Stamp > aDays + kMargin)
+        if (record.Dead && record.Stamp > cutoff)
             record.Dead = false;
-        record.Stamp = std::min(record.Stamp, aDays);
+        record.Stamp = std::min(record.Stamp, std::max(m_first, aDays));
     }
 }
 
@@ -277,7 +306,7 @@ bool WorldMemoryState::FromText(const std::string& acText)
         std::istringstream stamp(parts[1]), hex(parts[3]);
         stamp.imbue(std::locale::classic());
         if (!(stamp >> record.Stamp) || !stamp.eof() || !std::isfinite(record.Stamp) ||
-            record.Stamp < loaded.m_first || record.Stamp > loaded.m_clock ||
+            record.Stamp < loaded.m_first || record.Stamp > loaded.m_clock + kSample ||
             parts[3].find_first_not_of("0123456789abcdefABCDEF") != std::string::npos ||
             !(hex >> std::hex >> id) || !hex.eof())
             return false;

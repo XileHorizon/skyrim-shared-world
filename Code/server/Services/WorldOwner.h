@@ -22,6 +22,9 @@ struct WorldPeer
 {
     uint32_t Nonce{};
     bool Granted{};
+    double Load{-1};
+    bool Reconnect{true};
+    double ConfirmedLoad{-1};
 
     uint32_t ActiveNonce(bool aHealthy) const noexcept { return aHealthy && Granted ? Nonce : 0; }
 };

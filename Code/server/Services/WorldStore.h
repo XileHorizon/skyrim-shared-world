@@ -1,6 +1,7 @@
 #pragma once
 
 #include "WorldFiles.h"
+#include <set>
 #include "WorldMemoryState.h"
 
 namespace WorldStore
@@ -32,11 +33,13 @@ struct Writes
 struct ClockCheck
 {
     bool BackupFailed{};
+    std::set<WorldMemoryState::Key> Undone;
 
-    WorldMemoryState::ClockResult Read(const fs::path& acRoot, WorldMemoryState& aState, double aDays, bool aFresh, double aElapsed)
+    WorldMemoryState::ClockResult Read(const fs::path& acRoot, WorldMemoryState& aState, double aDays, bool aFresh, double aElapsed, double aLoad = -1, bool aReconnect = false)
     {
         using Result = WorldMemoryState::ClockResult;
-        const auto result = aState.OwnerClock(aDays, aFresh || m_restart, aElapsed, false);
+        Undone.clear();
+        const auto result = aState.OwnerClock(aDays, aFresh || m_restart, aElapsed, false, aLoad);
         m_restart = false;
         if (result != Result::kRolledBack)
         {
@@ -44,13 +47,21 @@ struct ClockCheck
                 BackupFailed = false;
             return result;
         }
+        // A stale reconnect can pause the ledger but isn't proof of a load.
+        if (aReconnect && aLoad < 0)
+            return Result::kRefused;
         BackupFailed = !WorldFiles::Backup(acRoot / kBackups, aState.ToText(), "before-rollback");
         if (BackupFailed)
         {
             m_restart = true;
             return Result::kUnconfirmed;
         }
-        return aState.OwnerClock(aDays, false, aElapsed);
+        const auto dead = aState.Dead();
+        const auto committed = aState.OwnerClock(aDays, false, aElapsed, true, aLoad);
+        for (const auto& key : dead)
+            if (!aState.IsDead(key))
+                Undone.insert(key);
+        return committed;
     }
 
 private:
