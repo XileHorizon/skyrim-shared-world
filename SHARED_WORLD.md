@@ -86,3 +86,16 @@ Use separate house files and server folders per playthrough. A same-named
 character who also bought the plot can replace its displayed layout. Guest
 display changes may persist in saves: disconnect in game before making a clean
 guest save, and keep a pre-visit slot.
+
+## Interrupted local installer
+
+If the local installer reports an interrupted swap, **do not start Skyrim
+or use stock as an emergency restore**. With Skyrim closed, use the same
+account, GAME and SERVER_DIR and run `shared-world-local.sh recover`.
+Recovery verifies the previous client and server backups, restores that
+installation and its settings, and rechecks the selected and running service.
+It never restores saves. On a host the pre-swap world is restored if the app
+was swapped; the displaced app is kept with the backup for inspection.
+If verification fails, preserve the journal, backup and swap directories
+and investigate the reported mismatch before retrying. Only journaled swaps
+made by this installer can be recovered this way.
