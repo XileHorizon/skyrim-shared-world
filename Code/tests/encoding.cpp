@@ -1200,9 +1200,16 @@ TEST_CASE("World memory messages", "[encoding.packets]")
         sendMessage.Clock = 23.4567f;
         sendMessage.Id = GameId(4, 0x3F5F);
         sendMessage.Name = "Nazeem";
+        REQUIRE_FALSE(sendMessage.Valid()); // legacy death without a grant or save nonce
+        sendMessage.Clock = 0;
+        sendMessage.Entity = 37;
+        sendMessage.Epoch = 2;
+        sendMessage.Nonce = 7;
+        REQUIRE(sendMessage.Valid());
         Buffer::Writer writer(&buff);
         sendMessage.Serialize(writer);
-        Buffer::Reader reader(&buff);
+        Buffer packet(buff.GetData(), writer.Size());
+        Buffer::Reader reader(&packet);
         uint64_t trash;
         reader.ReadBits(trash, 8);
         recvMessage.DeserializeRaw(reader);
@@ -1211,13 +1218,16 @@ TEST_CASE("World memory messages", "[encoding.packets]")
     {
         Buffer buff(20000);
         NotifyWorldMemory sendMessage, recvMessage;
+        sendMessage.Mode = NotifyWorldMemory::State::Active;
+        sendMessage.Nonce = 7;
         for (uint32_t i = 0; i < 900; ++i)
             sendMessage.Dead.push_back(GameId(i % 5, 0x1A000 + i));
         sendMessage.Undone.push_back(GameId(0, 0x1A66B));
         sendMessage.Note = "Deaths undone: 1";
         Buffer::Writer writer(&buff);
         sendMessage.Serialize(writer);
-        Buffer::Reader reader(&buff);
+        Buffer packet(buff.GetData(), writer.Size());
+        Buffer::Reader reader(&packet);
         uint64_t trash;
         reader.ReadBits(trash, 8);
         recvMessage.DeserializeRaw(reader);
@@ -1228,6 +1238,7 @@ TEST_CASE("World memory messages", "[encoding.packets]")
         Buffer buff(200);
         ServerSettings sendSettings, recvSettings;
         sendSettings.SharedHouses = true;
+        sendSettings.WorldMemory = true;
         sendSettings.ReviveWindow = 30.f;
         Buffer::Writer writer(&buff);
         sendSettings.Serialize(writer);
@@ -1235,5 +1246,6 @@ TEST_CASE("World memory messages", "[encoding.packets]")
         recvSettings.Deserialize(reader);
         REQUIRE(sendSettings == recvSettings);
         REQUIRE(recvSettings.SharedHouses);
+        REQUIRE(recvSettings.WorldMemory);
     }
 }
