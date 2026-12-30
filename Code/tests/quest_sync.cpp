@@ -1061,3 +1061,41 @@ TEST_CASE("StageWait cannot consume a repeat start and the following stages", "[
         REQUIRE_FALSE(next.Push(update));
     }
 }
+
+TEST_CASE("An owner load invalidates plain scene and fragment tails but not running fragments", "[quest][deferred]")
+{
+    for (int mask : {1, 2, 3})
+    {
+        LiveQueue queue;
+        queue.Track(20, 1);
+        if (mask & 1)
+            queue.Stages = {30};
+        queue.StopAfter = (mask & 2) != 0;
+        queue.ResetView(false);
+        REQUIRE_FALSE(queue.AfterRepair);
+        REQUIRE_FALSE(queue.AwaitSnapshot);
+        queue.ResetView(true);
+        REQUIRE(queue.AfterRepair);
+        REQUIRE(queue.AwaitSnapshot);
+        REQUIRE_FALSE(queue.TakeStopForRestart(true, false));
+        REQUIRE(queue.Finish(20));
+        REQUIRE_FALSE(queue.ExpireDeferral(59));
+        queue.ResetView(false);
+        auto timeout = queue;
+        REQUIRE(timeout.ExpireDeferral(1));
+        REQUIRE(timeout.Stages.empty());
+        REQUIRE_FALSE(timeout.StopAfter);
+        auto valid = queue;
+        const QuestProgress terminal{GameId(0, 42), 30, false, true, false, {10, 20, 30}};
+        REQUIRE(valid.Revalidate(&terminal) == 0);
+        const QuestProgress earlier{terminal.Id, 10, true, false, false, {10}};
+        REQUIRE(queue.Revalidate(&earlier) == (mask == 3 ? 2 : 1));
+        REQUIRE(queue.Stages.empty());
+        REQUIRE_FALSE(queue.StopAfter);
+    }
+    LiveQueue fragment;
+    fragment.Track(20, 1);
+    fragment.ResetView(true);
+    REQUIRE_FALSE(fragment.AfterRepair);
+    REQUIRE(fragment.Finish(20));
+}

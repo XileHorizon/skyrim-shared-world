@@ -816,7 +816,7 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
 
     if (m_shared && aUpdate.Status == NotifyQuestUpdate::Stopped)
     {
-        if (!pHeld || !pHeld->AfterRepair)
+        if (!pHeld)
             m_stopped.insert(formId);
         if (pHeld)
         {

@@ -280,7 +280,13 @@ struct LiveQueue
     void ResetView(bool aLoad) noexcept
     {
         if (!AfterRepair)
-            return;
+        {
+            if (!aLoad || (Stages.empty() && !StopAfter))
+                return;
+            // A plain scene/fragment tail belongs to the old save too.
+            AfterRepair = true;
+            DeferredSeconds = 0.;
+        }
         AwaitSnapshot = true;
         OwnerLoading |= aLoad; // later resets must not downgrade a known save boundary
     }
@@ -302,7 +308,7 @@ struct LiveQueue
     // engine's running flag. No stage or fragment belongs to both runs.
     bool TakeStopForRestart(bool aStart, bool aRunOnce) noexcept
     {
-        if (!aStart || aRunOnce || !StopAfter)
+        if (OwnerLoading || !aStart || aRunOnce || !StopAfter)
             return false;
         *this = {};
         return true;
