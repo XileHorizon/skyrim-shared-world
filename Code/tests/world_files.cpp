@@ -377,3 +377,45 @@ TEST_CASE("Delayed first reading cannot retain post-save deaths", "[worldmemory]
         REQUIRE(state.Dead().empty());
     }
 }
+
+TEST_CASE("An interrupted restore or enrollment is never replayed", "[worldfiles][worldmemory]")
+{
+    using namespace WorldStore;
+    for (bool enrollment : {false, true})
+        for (bool published : {false, true})
+        {
+            Scratch scratch;
+            const auto& root = scratch.Dir;
+            WorldMemoryState state;
+            Writes writes;
+            REQUIRE(state.Bind(17));
+            state.OwnerClock(10, true);
+            const auto original = state.ToText();
+            REQUIRE(state.RecordDeath({"sample.esp", 42}, ""));
+            const auto request = root / (enrollment ? kEnroll : kRestore);
+            const std::string text = enrollment ? "enroll 17 31" : original;
+            REQUIRE(Write(request, text));
+            fs::rename(request, root / kClaim);
+            if (published)
+            {
+                if (enrollment)
+                    REQUIRE(state.Rebind(17, 31));
+                else
+                    REQUIRE(state.FromText(original));
+            }
+            REQUIRE(state.RecordDeath({"sample.esp", 43}, ""));
+            const auto ledger = state.ToText();
+            REQUIRE(Write(root / kFile, ledger));
+            REQUIRE(Interrupted(root));
+            REQUIRE(Restore(root, state, writes) == RestoreResult::Unconsumed);
+            REQUIRE(Write(request, text));
+            REQUIRE(Enroll(root, state, 31) == RestoreResult::Unconsumed);
+            REQUIRE(Restore(root, state, writes) == RestoreResult::Unconsumed);
+            REQUIRE(state.ToText() == ledger);
+            std::string bytes;
+            REQUIRE(Read(root / kFile, bytes) == Status::Ok);
+            REQUIRE(bytes == ledger);
+            REQUIRE(Read(root / kClaim, bytes) == Status::Ok);
+            REQUIRE(bytes == text);
+        }
+}

@@ -45,6 +45,12 @@ WorldMemoryService::WorldMemoryService(World& aWorld, entt::dispatcher& aDispatc
     spdlog::info("[WorldMemory] {}", (m_root / kFile).string());
     if (m_invalid)
         spdlog::error("[WorldMemory] Unreadable or invalid ledger; paused. Repair offline and restart.");
+    else if (WorldStore::Interrupted(m_root))
+    {
+        m_invalid = true;
+        spdlog::error("[WorldMemory] Interrupted request at {}; paused. Inspect ledger and backup offline before restart.",
+                      (m_root / WorldStore::kClaim).string());
+    }
     else
     {
         const auto request = m_root / WorldStore::kEnroll;
@@ -88,7 +94,7 @@ void WorldMemoryService::OnPlayerLeave(const PlayerLeaveEvent& acEvent) noexcept
     m_ambiguous = m_ambiguous || !m_owner.Confirmed || m_state.IsPaused();
     m_owner.Leave(id);
     m_state.OwnerLeft();
-    if (m_writes.Dirty)
+    if (m_writes.Dirty && !m_invalid)
         Save();
     Broadcast(Active() ? "World memory resumed." : "World memory paused; waiting for the verified owner.");
 }
@@ -198,7 +204,7 @@ void WorldMemoryService::HandleClock(Player& aPlayer, const WorldMemoryRequest& 
             if (m_invalid || !m_ambiguous || aHello)
             {
                 spdlog::warn("[WorldMemory] Enrollment {}. Stored: {}, candidate: {}. Check request, restore file and storage.",
-                             m_invalid ? "saved but request remains; remove and restart" : "not applied", previous, acMessage.Identity);
+                             m_invalid ? "interrupted; inspect world_memory_request.claimed offline" : "not applied", previous, acMessage.Identity);
                 Broadcast("Owner enrollment paused; check server log.");
             }
             m_ambiguous = true;
@@ -366,7 +372,8 @@ void WorldMemoryService::CheckRestore() noexcept
     if (result == Result::Unconsumed)
     {
         m_invalid = true;
-        Broadcast("Restore saved but request remains. Paused; remove request and restart.");
+        spdlog::error("[WorldMemory] Interrupted request at {}; paused. Inspect ledger and backup offline.", (m_root / WorldStore::kClaim).string());
+        Broadcast("Restore interrupted. Paused; check server log.");
     }
     else if (result == Result::Applied)
     {

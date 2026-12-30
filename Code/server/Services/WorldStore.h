@@ -2,6 +2,9 @@
 
 #include "WorldFiles.h"
 #include <set>
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
 #include "WorldMemoryState.h"
 
 namespace WorldStore
@@ -70,11 +73,64 @@ private:
 
 enum class RestoreResult { Missing, Pending, Applied, Unconsumed };
 
+// One transaction at a time in this server directory. Never treat an
+// interrupted claim as a new request, even if a new request appears.
+inline constexpr char kClaim[] = "world_memory_request.claimed";
+
+inline bool Interrupted(const fs::path& acRoot) noexcept
+{
+    std::string unused;
+    return WorldFiles::Read(acRoot / kClaim, unused) != WorldFiles::Status::Missing;
+}
+
+inline RestoreResult PublishRequest(const fs::path& acRoot, const fs::path& acPath, const std::string& acRequest,
+                                    WorldMemoryState& aState, WorldMemoryState& aNext) noexcept
+{
+    using Status = WorldFiles::Status;
+    const auto claim = acRoot / kClaim;
+    std::string check;
+    std::error_code error;
+    if (Interrupted(acRoot))
+        return RestoreResult::Unconsumed;
+#ifdef _WIN32
+    if (!MoveFileExW(acPath.c_str(), claim.c_str(), MOVEFILE_WRITE_THROUGH))
+        return RestoreResult::Pending;
+#else
+    fs::rename(acPath, claim, error);
+    if (error)
+        return RestoreResult::Pending;
+    const int dir = ::open(acRoot.c_str(), O_RDONLY | O_DIRECTORY);
+    if (dir < 0)
+        return RestoreResult::Unconsumed;
+    const bool durable = ::fsync(dir) == 0;
+    ::close(dir);
+    if (!durable)
+        return RestoreResult::Unconsumed;
+#endif
+    if (WorldFiles::Read(claim, check) != Status::Ok || check != acRequest)
+        return RestoreResult::Unconsumed;
+    if (!WorldFiles::Write(acRoot / kFile, aNext.ToText()))
+    {
+        // Write only fails before publication. Return the request for a
+        // retry unless someone has already supplied a different one.
+        if (WorldFiles::Read(acPath, check) != Status::Missing)
+            return RestoreResult::Unconsumed;
+        fs::rename(claim, acPath, error);
+        return error ? RestoreResult::Unconsumed : RestoreResult::Pending;
+    }
+    aState = std::move(aNext);
+    if (WorldFiles::Read(claim, check) != Status::Ok || check != acRequest || !fs::remove(claim, error))
+        return RestoreResult::Unconsumed;
+    return RestoreResult::Applied;
+}
+
 // Only called for the sole connected, configured owner. Exact comparison
 // binds the operator's one-shot request to both the ledger and the live save.
 inline RestoreResult Enroll(const fs::path& acRoot, WorldMemoryState& aState, uint64_t aCandidate) noexcept
 {
     using Status = WorldFiles::Status;
+    if (Interrupted(acRoot))
+        return RestoreResult::Unconsumed;
     const auto path = acRoot / kEnroll;
     std::string request, original, check;
     if (WorldFiles::Read(path, request) != Status::Ok ||
@@ -91,20 +147,16 @@ inline RestoreResult Enroll(const fs::path& acRoot, WorldMemoryState& aState, ui
     if (!disk.FromText(original) || disk.ToText() != aState.ToText() ||
         !next.Rebind(aState.Identity(), aCandidate) ||
         !WorldFiles::Backup(acRoot / kBackups, original, "before-enroll") ||
-        WorldFiles::Read(path, check) != Status::Ok || check != request ||
-        !WorldFiles::Write(acRoot / kFile, next.ToText()))
+        WorldFiles::Read(path, check) != Status::Ok || check != request)
         return RestoreResult::Pending;
-
-    aState = std::move(next);
-    std::error_code error;
-    if (WorldFiles::Read(path, check) != Status::Ok || check != request || !fs::remove(path, error))
-        return RestoreResult::Unconsumed;
-    return RestoreResult::Applied;
+    return PublishRequest(acRoot, path, request, aState, next);
 }
 
 inline RestoreResult Restore(const fs::path& acRoot, WorldMemoryState& aState, Writes& aWrites) noexcept
 {
     using Status = WorldFiles::Status;
+    if (Interrupted(acRoot))
+        return RestoreResult::Unconsumed;
     const auto path = acRoot / kRestore;
     std::string text;
     const auto status = WorldFiles::Read(path, text);
@@ -117,15 +169,11 @@ inline RestoreResult Restore(const fs::path& acRoot, WorldMemoryState& aState, W
 
     WorldMemoryState next = aState;
     next.RestoreFrom(wanted);
-    if (!WorldFiles::Backup(acRoot / kBackups, aState.ToText(), "before-restore") ||
-        !WorldFiles::Write(acRoot / kFile, next.ToText()))
+    if (!WorldFiles::Backup(acRoot / kBackups, aState.ToText(), "before-restore"))
         return RestoreResult::Pending;
-    aState = std::move(next);
-    aWrites.Dirty = false;
-    std::error_code error;
-    std::string check;
-    if (WorldFiles::Read(path, check) != Status::Ok || check != text || !fs::remove(path, error))
-        return RestoreResult::Unconsumed;
-    return RestoreResult::Applied;
+    const auto result = PublishRequest(acRoot, path, text, aState, next);
+    if (result == RestoreResult::Applied)
+        aWrites.Dirty = false;
+    return result;
 }
 }

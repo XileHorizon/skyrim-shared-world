@@ -71,3 +71,18 @@ identify a build; they do not authenticate where the files came from.
 On a server host, set `WORLD_OWNER` or supply an existing nonempty
 `sWorldOwner` under `[Gameplay]` before selecting shared mode. Keep a known
 stock backup separate from shared builds.
+
+## Interrupted restore or enrollment
+
+After verifying a backup, the server renames either request to
+**world_memory_request.claimed** before changing the ledger. If that file
+remains, sharing pauses. Stop the server and preserve the whole directory.
+Compare the ledger, the claim and the latest corresponding before-restore or
+before-enroll backup. Publication may or may not have happened. Move the claim
+outside the server directory before restarting. Never rename it back blindly;
+submit a fresh request only after checking that the change is still needed.
+
+Use separate house files and server folders per playthrough. A same-named
+character who also bought the plot can replace its displayed layout. Guest
+display changes may persist in saves: disconnect in game before making a clean
+guest save, and keep a pre-visit slot.
