@@ -112,7 +112,9 @@ inline Difference Compare(const QuestProgress& acOwner, const QuestProgress& acL
         gap |= stage < highest;
     }
 
-    if (conflict || (diff.Missing.empty() && (acOwner.Running != acLocal.Running ||
+    if (diff.NeverStarted && ownerActive && diff.Missing.empty())
+        diff.Type = Kind::Behind; // running at stage zero; list even without a Done bit
+    else if (conflict || (diff.Missing.empty() && (acOwner.Running != acLocal.Running ||
                                             acOwner.Completed != acLocal.Completed || acLocal.Current != acOwner.Current)))
         diff.Type = Kind::Conflict;
     else if (!diff.Missing.empty())
@@ -152,6 +154,24 @@ inline Terminal FinishRun(const QuestProgress& acOwner, const QuestProgress& acL
     if (!acOwner.Running && acLocal.Running)
         return Terminal::Stop;
     return Terminal::None;
+}
+
+enum class MissedStart { Ignore, Stock, Queue, TooLong };
+
+inline MissedStart OnFirstLiveStage(const QuestProgress* apOwner, const QuestProgress& acLocal, bool aHistory, bool aVerified)
+{
+    if (aHistory || acLocal.Running || acLocal.Completed || acLocal.Failed || acLocal.Current || !acLocal.Done.empty())
+        return MissedStart::Ignore;
+    if (!aVerified)
+        return MissedStart::Stock;
+    if (!apOwner || apOwner->Id != acLocal.Id || !apOwner->Running || apOwner->Completed || apOwner->Failed)
+        return MissedStart::Ignore;
+    return apOwner->Done.size() <= 8 ? MissedStart::Queue : MissedStart::TooLong;
+}
+
+inline bool FinishedElsewhere(const QuestProgress& acOwner, const Difference& acDiff) noexcept
+{
+    return acDiff.Type == Kind::Unplayed && (acOwner.Completed || acOwner.Failed);
 }
 
 struct Repair
@@ -272,6 +292,7 @@ struct LiveQueue
     // A guest can receive live updates before the first owner snapshot,
     // during a pause, or while a different quest is being repaired. The
     // tail must not itself block the repair whose fragments it waits for.
+    bool StartOnLive{}; // only armed by a real live stage on an untouched guest quest
     bool AfterRepair{};
     double DeferredSeconds{};
     bool AwaitSnapshot{};

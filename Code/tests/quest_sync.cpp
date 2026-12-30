@@ -1099,3 +1099,48 @@ TEST_CASE("An owner load invalidates plain scene and fragment tails but not runn
     REQUIRE_FALSE(fragment.AfterRepair);
     REQUIRE(fragment.Finish(20));
 }
+
+TEST_CASE("Solo acceptance needs live activity before a guest starts and replays ordered history", "[quest]")
+{
+    QuestProgress owner{GameId(0, 42), 20, true, false, false, {10, 20}};
+    QuestProgress guest{owner.Id};
+    auto diff = Compare(owner, guest, false);
+    REQUIRE(diff.Listed());
+    REQUIRE_FALSE(diff.Automatic());
+    REQUIRE(OnFirstLiveStage(nullptr, guest, false, false) == MissedStart::Stock);
+    REQUIRE(OnFirstLiveStage(nullptr, guest, false, true) == MissedStart::Ignore);
+    REQUIRE(OnFirstLiveStage(&owner, guest, true, true) == MissedStart::Ignore);
+    guest.Done = {5};
+    REQUIRE(OnFirstLiveStage(&owner, guest, false, true) == MissedStart::Ignore);
+    guest.Done.clear();
+    REQUIRE(OnFirstLiveStage(&owner, guest, false, true) == MissedStart::Queue);
+    LiveQueue queue;
+    queue.StartOnLive = queue.Defer();
+    queue.Stages = {30};
+    REQUIRE_FALSE(queue.BlocksRepair());
+    Repair job{owner, diff.Missing, false, true};
+    REQUIRE(job.ValidFor(owner, diff));
+    job.Start = false;
+    for (uint16_t stage : {10, 20})
+    {
+        REQUIRE(job.Remaining.front() == stage);
+        job.Advance();
+        REQUIRE_FALSE(job.Ready(.25, false));
+        REQUIRE(job.Ready(.25, false));
+    }
+    REQUIRE(job.Remaining.empty());
+    REQUIRE(queue.Stages.front() == 30);
+    owner.Done.clear();
+    owner.Current = 0;
+    REQUIRE(Compare(owner, guest, false).Listed());
+    REQUIRE(OnFirstLiveStage(&owner, guest, false, true) == MissedStart::Queue);
+    owner.Done = {1,2,3,4,5,6,7,8};
+    REQUIRE(OnFirstLiveStage(&owner, guest, false, true) == MissedStart::Queue);
+    owner.Done.push_back(9);
+    REQUIRE(OnFirstLiveStage(&owner, guest, false, true) == MissedStart::TooLong);
+    owner.Running = false;
+    owner.Completed = true;
+    REQUIRE(OnFirstLiveStage(&owner, guest, false, true) == MissedStart::Ignore);
+    REQUIRE(FinishedElsewhere(owner, Compare(owner, guest, false)));
+    REQUIRE_FALSE(FinishedElsewhere(owner, Compare(owner, guest, true)));
+}

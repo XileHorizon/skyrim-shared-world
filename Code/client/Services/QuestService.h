@@ -112,6 +112,7 @@ private:
     QuestSync::View m_view{};
     Map<uint32_t, Vector<uint16_t>> m_observed{};
     TiltedPhoques::Set<uint32_t> m_stopped{};
+    TiltedPhoques::Set<uint32_t> m_failedStarts{};
     TiltedPhoques::Set<uint32_t> m_inherited{};
     Map<uint32_t, TiltedPhoques::Set<uint16_t>> m_repaired{};
     Map<uint32_t, TiltedPhoques::Set<uint16_t>> m_failedStages{};

@@ -75,6 +75,7 @@ void QuestService::OnConnected(const ConnectedEvent&) noexcept
         m_restarts.clear();
         m_observed.clear();
         m_stopped.clear();
+        m_failedStarts.clear();
         m_view.NewSave();
         m_inherited.clear();
         m_repaired.clear();
@@ -94,6 +95,7 @@ void QuestService::BeginRun(TESQuest* apQuest) noexcept
 {
     const uint32_t id = apQuest->formID;
     m_stopped.erase(id);
+    m_failedStarts.erase(id);
     m_restarts.erase(id);
     m_observed.erase(id);
     m_repaired.erase(id);
@@ -188,6 +190,12 @@ void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
                     m_job = {};
                     m_repairId = 0;
                 }
+            }
+            if (pHeld->StartOnLive && !pHeld->AfterRepair)
+            {
+                m_heldStages.erase(questFormId);
+                Review(pQuest, {}, "start timed out");
+                continue;
             }
             if (!pHeld->PendingItems.empty())
             {
@@ -673,7 +681,7 @@ HeldStages* QuestService::GetHeldStages(uint32_t aQuestFormId, TESQuest* apQuest
 
     // Setting a stage on a stopped quest starts it again, and scenes also end because their quest stopped
     HeldStages& held = it.value();
-    if (!apQuest || apQuest->IsStopped())
+    if (!apQuest || (apQuest->IsStopped() && !held.StartOnLive))
     {
         if (!held.Stages.empty())
             spdlog::info("Dropping held member quest stages for {:X}, quest stopped or missing", aQuestFormId);
@@ -760,9 +768,36 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
             return;
         }
         const bool history = pQuest->alreadyRun || pQuest->currentStage != 0 || m_stopped.contains(formId);
+        bool stockStage = false;
         if (aUpdate.Status == NotifyQuestUpdate::StageUpdate && m_stopped.contains(formId))
             return;
-        if (aUpdate.Status != NotifyQuestUpdate::Stopped &&
+        if (aUpdate.Status == NotifyQuestUpdate::StageUpdate && pQuest->IsStopped())
+        {
+            using First = QuestSync::MissedStart;
+            const bool verified = QuestReady() && m_view.Received && !m_world.GetPartyService().IsLeader();
+            const auto* owner = verified ? m_view.Find(aUpdate.Id) : nullptr;
+            const auto first = QuestSync::OnFirstLiveStage(owner, ReadProgress(pQuest, aUpdate.Id), history, verified);
+            if (queued != m_heldStages.end() && queued->second.StartOnLive)
+            {
+                if (!queued->second.StopAfter)
+                    HoldStage(pQuest, aUpdate.Stage);
+                return;
+            }
+            if (first == First::TooLong)
+                return Review(pQuest, {}, "more than eight stages behind; start manually");
+            if (first == First::Queue)
+            {
+                if (m_failedStarts.contains(formId))
+                    return;
+                auto& tail = m_heldStages[formId];
+                tail.StartOnLive = true;
+                tail.Defer();
+                HoldStage(pQuest, aUpdate.Stage);
+                return;
+            }
+            stockStage = first == First::Stock;
+        }
+        if (!stockStage && aUpdate.Status != NotifyQuestUpdate::Stopped &&
             !QuestSync::AllowLive(start, pQuest->IsStopped(), Finished(pQuest), history, (pQuest->flags & TESQuest::RunOnce) != 0))
         {
             spdlog::info("[QuestSync] ignored stale quest={:X} stage={} status={}", formId, aUpdate.Stage, aUpdate.Status);

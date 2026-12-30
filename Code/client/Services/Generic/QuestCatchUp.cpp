@@ -199,6 +199,7 @@ bool QuestService::UpdateShared(double aDelta) noexcept
         LeaveSync();
         m_heldStages.clear();
         m_stopped.clear();
+        m_failedStarts.clear();
         m_observed.clear();
         m_view.NewSave();
         m_inherited.clear();
@@ -380,7 +381,7 @@ void QuestService::CatchUp() noexcept
             continue;
         if (diff.Type == Kind::Unplayed)
             ++m_unplayed;
-        if (!diff.Listed())
+        if (!diff.Listed() || diff.NeverStarted)
             continue;
         if (!diff.Automatic())
         {
@@ -422,18 +423,40 @@ bool QuestService::WaitForCatchUp(TESQuest* apQuest, HeldStages& aHeld) noexcept
     if (aHeld.AwaitSnapshot || !QuestReady())
         return true;
     if (m_world.GetPartyService().IsLeader())
-        return false;
+        return aHeld.StartOnLive;
     if (!m_view.Received || m_repairId == apQuest->formID)
         return true;
 
     GameId id{};
     if (!m_world.GetModSystem().GetServerModId(apQuest->formID, id))
-        return false;
+        return aHeld.StartOnLive;
     const auto* pOwner = m_view.Find(id);
     if (!pOwner || Resolve(id) != apQuest)
-        return false;
+        return aHeld.StartOnLive;
     const QuestSync::Listing entry{*pOwner, ReadProgress(apQuest, id)};
     const auto diff = Compare(apQuest, entry);
+    if (aHeld.StartOnLive)
+    {
+        if (entry.Local.Running)
+            aHeld.StartOnLive = false;
+        else
+        {
+            if (m_repairId || Busy(apQuest))
+                return true;
+            const auto first = QuestSync::OnFirstLiveStage(pOwner, entry.Local, !diff.NeverStarted, true);
+            if (first != QuestSync::MissedStart::Queue || aHeld.Stages.empty())
+            {
+                aHeld = {};
+                if (first == QuestSync::MissedStart::TooLong)
+                    Review(apQuest, diff, "more than eight stages behind; start manually");
+                return true;
+            }
+            m_repairId = apQuest->formID;
+            m_job = {*pOwner, diff.Missing, false, true};
+            m_job.Before = entry.Local;
+            return true;
+        }
+    }
     if (!diff.Automatic())
         return false;
     if (m_repairId || Busy(apQuest) || aHeld.BlocksRepair())
@@ -462,6 +485,7 @@ void QuestService::HandleCommand(QuestSync::Command aCommand) noexcept
     if (aCommand.Type == Action::List)
     {
         m_list.clear();
+        size_t finishedElsewhere = 0;
         for (const auto& owner : m_view.Targets)
         {
             auto* pQuest = Resolve(owner.Id);
@@ -469,6 +493,8 @@ void QuestService::HandleCommand(QuestSync::Command aCommand) noexcept
                 continue;
             Listing entry{owner, ReadProgress(pQuest, owner.Id)};
             const auto diff = Compare(pQuest, entry);
+            if (FinishedElsewhere(owner, diff))
+                ++finishedElsewhere;
             if (!diff.Listed())
                 continue;
             m_list.push_back(std::move(entry));
@@ -481,6 +507,7 @@ void QuestService::HandleCommand(QuestSync::Command aCommand) noexcept
             Reply("No active quest differences.");
         else
             Reply("!questfix N or !questfix N STAGE. Gaps need confirmation. Conflicts cannot be replayed.");
+        Reply(fmt::format("Finished by the owner but never played here: {}.", finishedElsewhere));
         return;
     }
 
@@ -581,7 +608,7 @@ void QuestService::AdvanceRepair() noexcept
         return abortRepair("local progress changed");
 
     ScopedQuestOverride guard;
-    if (m_job.Remaining.empty())
+    if (!m_job.Start && m_job.Remaining.empty())
     {
         // Do not close over an unselected tail, including newer live stages.
         const bool partial = (m_job.Manual || m_job.Limited) && !diff.Missing.empty();
@@ -627,10 +654,23 @@ void QuestService::AdvanceRepair() noexcept
         return abortRepair("local progress changed");
     if (m_job.Start)
     {
+        if (!m_job.Manual)
+        {
+            // Consume the request before calling the engine. Failure cannot retry every frame.
+            if (held == m_heldStages.end() || !held->second.StartOnLive)
+                return end();
+            held.value().StartOnLive = false;
+            if (OnFirstLiveStage(pOwner, local, !diff.NeverStarted, true) != MissedStart::Queue)
+                return abortRepair("owner progress changed before start");
+        }
         bool success = false;
         pQuest->EnsureQuestStarted(success, false);
         if (!pQuest->IsEnabled() || Finished(pQuest))
+        {
+            if (!m_job.Manual)
+                m_failedStarts.insert(id);
             return abortRepair("game did not start quest");
+        }
         BeginRun(pQuest);
         m_job.Start = false;
         m_job.Before = ReadProgress(pQuest, pOwner->Id);
@@ -647,7 +687,7 @@ void QuestService::AdvanceRepair() noexcept
         }
         std::erase_if(m_job.Remaining, [&](uint16_t stage) { return Contains(m_job.Before, stage); });
         m_job.Pause = .5;
-        spdlog::info("[QuestSync] manual start quest={:X} epoch={}", id, m_view.Epoch);
+        spdlog::info("[QuestSync] catch-up start quest={:X} epoch={}", id, m_view.Epoch);
         return;
     }
 
