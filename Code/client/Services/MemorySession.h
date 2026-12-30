@@ -90,12 +90,24 @@ struct MemorySession
         return true;
     }
 
-    void Reset()
+    // -1 is reserved for a reconnect with no new load. An unavailable
+    // first frame must never silently turn into that case.
+    static float CaptureClock(float aDays) noexcept
     {
-        RollbackNotice = false;
+        return aDays >= 0 && aDays <= 100000 ? aDays : -2;
+    }
+
+    void RequireHello() noexcept
+    {
         if (!++Nonce)
             ++Nonce;
         Hello = Active = false;
+    }
+
+    void Reset()
+    {
+        RollbackNotice = false;
+        RequireHello();
         Dead.clear();
         Undone.clear();
         Actors.clear();

@@ -152,7 +152,7 @@ BSTEventResult WorldMemoryService::OnEvent(const TESDeathEvent* apEvent, const E
 void WorldMemoryService::Forget() noexcept
 {
     m_session.Reset();
-    m_loadingNotice = false;
+    m_loadingNotice = m_clockWarning = false;
     m_checkCorpses.clear();
     m_nextClock = m_nextScan = m_readySince = {};
 }
@@ -249,7 +249,7 @@ void WorldMemoryService::BeforeDiscovery() noexcept
         Forget();
         // Before calendar advancement, even when the load preceded connection.
         const auto* time = TimeData::Get();
-        m_loadClock = time && time->GameDaysPassed ? time->GameDaysPassed->f : -2;
+        m_loadClock = MemorySession::CaptureClock(time && time->GameDaysPassed ? time->GameDaysPassed->f : -2);
         m_loadingNotice = m_enabled;
         if (m_enabled)
             for (auto entity : m_world.view<RemoteComponent>())
@@ -292,17 +292,34 @@ void WorldMemoryService::OnUpdate(const UpdateEvent&) noexcept
         request.Clock = time && time->GameDaysPassed ? time->GameDaysPassed->f : -1;
         if (!request.Valid())
         {
-            m_session.Active = false;
-            m_session.Hello = false;
-            ++m_session.Nonce;
-            request.Nonce = m_session.Nonce;
-            request.Kind = WorldMemoryRequest::Type::Hello;
-            request.Load = -1;
-            request.Identity = 0;
-            request.Clock = 0;
+            if (!m_clockWarning)
+            {
+                m_clockWarning = true;
+                spdlog::warn("[WorldMemory] No trustworthy save clock; waiting for a valid Hello.");
+                Utils::ShowHudMessage("Memory paused: check the game clock or reload the save.");
+            }
+            // Join/Loading already paused the server before the first Hello.
+            // Revoke an existing grant once, but never accept the placeholder
+            // as our Hello: the next valid one must still carry the load clock.
+            if (m_session.Hello && !m_loaded)
+            {
+                m_session.Active = false;
+                WorldMemoryRequest pause;
+                pause.Kind = WorldMemoryRequest::Type::Hello;
+                pause.Nonce = m_session.Nonce + 1;
+                if (!pause.Nonce)
+                    pause.Nonce = 1;
+                if (m_transport.Send(pause))
+                {
+                    m_session.Nonce = pause.Nonce;
+                    m_session.RequireHello();
+                }
+            }
+            m_nextClock = now + kClockInterval;
         }
-        if (!m_loaded && m_transport.Send(request))
+        else if (!m_loaded && m_transport.Send(request))
         {
+            m_clockWarning = false;
             m_session.Hello = true;
             m_nextClock = now + kClockInterval;
         }

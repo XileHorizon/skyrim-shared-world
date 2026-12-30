@@ -142,3 +142,32 @@ TEST_CASE("Shared2 advertises independent gates including the all-off default", 
         REQUIRE_FALSE(source == received);
     }
 }
+
+#include "../client/Services/MemorySession.h"
+
+TEST_CASE("A failed load reading cannot downgrade the save to a clock-only reconnect", "[worldmemory][loadclock]")
+{
+    MemorySession session;
+    session.Reset();
+    WorldMemoryRequest hello;
+    hello.Kind = WorldMemoryRequest::Type::Hello;
+    hello.Nonce = session.Nonce;
+    hello.Clock = 10;
+    hello.Load = MemorySession::CaptureClock(-1);
+    REQUIRE_FALSE(hello.Valid());
+    hello.Load = MemorySession::CaptureClock(10.5f);
+    REQUIRE_FALSE(hello.Valid());
+    hello.Clock = 10.6f;
+    REQUIRE(hello.Valid());
+    session.Hello = true;
+    session.Actors[42].Pending = true;
+    const auto revoked = ++session.Nonce;
+    session.RequireHello();
+    REQUIRE_FALSE(session.Accepts(hello.Nonce, false));
+    REQUIRE_FALSE(session.Accepts(revoked, false));
+    REQUIRE_FALSE(session.Hello);
+    REQUIRE(session.Actors[42].Pending);
+    hello.Nonce = session.Nonce;
+    REQUIRE(hello.Nonce > revoked);
+    CheckWire(hello);
+}
