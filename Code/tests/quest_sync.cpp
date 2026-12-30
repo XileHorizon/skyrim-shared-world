@@ -715,6 +715,10 @@ TEST_CASE("One load, reconnect and owner rollback gate quest epochs and memory t
     view.Reset(4);
     reply.Data.Epoch = 4;
     reply.Data.Quests.push_back({GameId(0, 81), 20, true, false, false, {10, 20}});
+    const QuestProgress ahead{GameId(0, 80), 30, true, false, false, {10, 20, 30}};
+    const QuestProgress behind{GameId(0, 81), 10, true, false, false, {10}};
+    REQUIRE(Compare(reply.Data.Quests.front(), ahead, true).Type == Kind::Conflict);
+    REQUIRE(Compare(reply.Data.Quests.back(), behind, true).Automatic());
     for (int i = 0; i < 3; ++i)
     {
         notices += guest.HoldAfterRollback(true);
@@ -732,4 +736,19 @@ TEST_CASE("One load, reconnect and owner rollback gate quest epochs and memory t
     guest.Snapshot(true, {}, {42});
     REQUIRE(guest.QuestNonce());
     fs::remove_all(dir);
+}
+
+TEST_CASE("Disabled shared quests leave stock chat and save-gated traffic alone", "[quest][worldmemory]")
+{
+    for (const char* text : {"!quests", "!questfix 1", "!questfix invalid"})
+    {
+        REQUIRE(Parse(text, false).Type == Command::Action::Chat);
+        REQUIRE(Parse(text, true).Type != Command::Action::Chat);
+    }
+    MemorySession disabled;
+    REQUIRE_FALSE(disabled.QuestNonce());
+    REQUIRE_FALSE(disabled.Accepts(1, false));
+    REQUIRE_FALSE(disabled.Report(42, true, true));
+    REQUIRE_FALSE(disabled.RepairAllowed(42, 1, 0, 0, false));
+    REQUIRE_FALSE(View::AcceptGate(disabled.QuestNonce(), 0, 0));
 }

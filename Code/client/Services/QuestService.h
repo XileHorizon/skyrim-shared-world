@@ -54,6 +54,7 @@ public:
     static void DebugDumpQuests();
     static bool StopQuest(uint32_t aformId);
 
+    bool Shared() const noexcept { return m_shared.load(); }
     void HandleCommand(QuestSync::Command aCommand) noexcept;
 
     using HeldStages = QuestSync::LiveQueue;

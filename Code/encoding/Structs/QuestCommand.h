@@ -23,8 +23,10 @@ struct Command
     std::optional<uint16_t> Stage{};
 };
 
-inline Command Parse(std::string_view aText) noexcept
+inline Command Parse(std::string_view aText, bool aShared = true) noexcept
 {
+    if (!aShared)
+        return {}; // stock chat has no local quest commands
     const auto token = [&]() -> std::string_view
     {
         constexpr std::string_view spaces = " \r\n\t";
