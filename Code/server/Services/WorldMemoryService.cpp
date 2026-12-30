@@ -101,7 +101,7 @@ void WorldMemoryService::OnRequest(const PacketEvent<WorldMemoryRequest>& acPack
     const uint32_t id = player.GetId();
     if (msg.Kind == WorldMemoryRequest::Type::Loading)
     {
-        if (m_players.contains(id) && msg.Nonce <= m_players.at(id))
+        if (m_players.contains(id) && msg.Nonce <= m_players.at(id).Nonce)
             return;
         // The first replayed stage can arrive before a fresh Hello, or
         // while the ledger is already paused and no quest epoch changes.
@@ -121,21 +121,21 @@ void WorldMemoryService::OnRequest(const PacketEvent<WorldMemoryRequest>& acPack
     const bool hello = msg.Kind == WorldMemoryRequest::Type::Hello;
     if (hello)
     {
-        if (m_players.contains(id) && msg.Nonce <= m_players[id])
+        if (m_players.contains(id) && msg.Nonce <= m_players.at(id).Nonce)
             return;
-        m_players[id] = msg.Nonce;
+        m_players[id] = WorldPeer{msg.Nonce};
     }
-    if (!m_players.contains(id) || m_players[id] != msg.Nonce)
+    if (!m_players.contains(id) || m_players.at(id).Nonce != msg.Nonce)
         return;
     if (msg.Kind != WorldMemoryRequest::Type::Death)
     {
         if (!m_invalid && m_owner.Sole(id))
             HandleClock(player, msg, hello);
         else if (hello)
-            Notify(player, msg.Nonce, Active() ? "" : "World memory paused. Check owner and server log.");
+            Notify(player, m_players.at(id), Active() ? "" : "World memory paused. Check owner and server log.");
         return;
     }
-    if (!Active())
+    if (!ActiveNonce(id))
         return;
 
     const auto entity = static_cast<entt::entity>(msg.Entity);
@@ -248,10 +248,10 @@ void WorldMemoryService::HandleClock(Player& aPlayer, const WorldMemoryRequest& 
     }
 }
 
-void WorldMemoryService::Notify(Player& aPlayer, uint32_t aNonce, const char* apNote) noexcept
+void WorldMemoryService::Notify(Player& aPlayer, WorldPeer& aPeer, const char* apNote) noexcept
 {
     NotifyWorldMemory msg;
-    msg.Nonce = aNonce;
+    msg.Nonce = aPeer.Nonce;
     msg.Mode = Mode::Pending;
     msg.Note = apNote;
     if (Active())
@@ -284,6 +284,7 @@ void WorldMemoryService::Notify(Player& aPlayer, uint32_t aNonce, const char* ap
             msg.Note = "World memory paused: missing or ambiguous plugins.";
         }
     }
+    aPeer.Granted = msg.Mode == Mode::Active;
     aPlayer.Send(msg);
 }
 
@@ -291,9 +292,9 @@ void WorldMemoryService::Broadcast(const char* apNote, bool aOwnerNoteOnly) noex
 {
     if (*apNote)
         spdlog::info("[WorldMemory] {}", apNote);
-    for (const auto& [id, nonce] : m_players)
+    for (auto& [id, peer] : m_players)
         if (Player* pPlayer = m_world.GetPlayerManager().GetById(id))
-            Notify(*pPlayer, nonce, aOwnerNoteOnly && !m_owner.Sole(id) ? "" : apNote);
+            Notify(*pPlayer, peer, aOwnerNoteOnly && !m_owner.Sole(id) ? "" : apNote);
     // Send the memory gate before any quest reset or invitation to publish.
     if (!m_players.empty())
         m_world.GetPartyService().RefreshQuestAuthority();

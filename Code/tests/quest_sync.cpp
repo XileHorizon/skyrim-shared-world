@@ -908,3 +908,24 @@ TEST_CASE("Clock and death boundaries are strict game minutes, not wall minutes"
     REQUIRE(ledger.IsDead({"sample.esp", 42}));
     REQUIRE(ledger.OwnerClock(1. - 2. * margin, true) == Result::kRefused);
 }
+
+TEST_CASE("A Pending owner cannot make an Active guest wait for a snapshot", "[worldmemory][quest]")
+{
+    WorldOwner authority;
+    authority.Join(1);
+    authority.Confirmed = true;
+    WorldPeer owner{12}, guest{15, true};
+    REQUIRE(guest.ActiveNonce(true) == 15);
+    REQUIRE_FALSE(owner.ActiveNonce(true)); // ledger healthy, missing plugin on owner
+    const auto open = [&] { return authority.CanPublish(1, owner.ActiveNonce(true) != 0); };
+    REQUIRE_FALSE(open());
+    REQUIRE_FALSE(LiveQueue::ShouldDefer(open(), false, false, {}));
+    QuestRelay relay;
+    REQUIRE(relay.Accept(GameId(0, 42), 10, false, false));
+    owner.Granted = true;
+    REQUIRE(open());
+    REQUIRE_FALSE(owner.ActiveNonce(false)); // global pause wins immediately
+    REQUIRE_FALSE(relay.Accept(GameId(0, 42), 10, false, false)); // recheck is not a reload
+    owner = WorldPeer{13};
+    REQUIRE_FALSE(open()); // a fresh Hello never inherits the old grant
+}

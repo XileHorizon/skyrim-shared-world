@@ -15,3 +15,13 @@ struct WorldOwner
     std::set<uint32_t> Connections;
     bool Confirmed{};
 };
+
+// Global memory may be healthy while a particular player is missing
+// plugins. Only the recipient of an Active reply has a snapshot nonce.
+struct WorldPeer
+{
+    uint32_t Nonce{};
+    bool Granted{};
+
+    uint32_t ActiveNonce(bool aHealthy) const noexcept { return aHealthy && Granted ? Nonce : 0; }
+};
