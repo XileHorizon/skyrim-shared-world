@@ -72,6 +72,7 @@ void QuestService::OnConnected(const ConnectedEvent&) noexcept
     if (!m_shared)
     {
         m_heldStages.clear();
+        m_restarts.clear();
         m_observed.clear();
         m_stopped.clear();
         m_view.NewSave();
@@ -93,6 +94,7 @@ void QuestService::BeginRun(TESQuest* apQuest) noexcept
 {
     const uint32_t id = apQuest->formID;
     m_stopped.erase(id);
+    m_restarts.erase(id);
     m_observed.erase(id);
     m_repaired.erase(id);
     m_failedStages.erase(id);
@@ -125,6 +127,33 @@ void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
         }
         for (uint32_t id : cleared)
             m_inherited.erase(id);
+    }
+    if (m_shared && !m_restarts.empty() && m_frameSeconds > 0.)
+    {
+        using Action = QuestSync::PendingRestart::Action;
+        Vector<uint32_t> ids;
+        for (const auto& [id, _] : m_restarts)
+            ids.push_back(id);
+        for (uint32_t id : ids)
+        {
+            auto it = m_restarts.find(id);
+            if (it == m_restarts.end() || m_loaded)
+                continue;
+            auto* quest = Resolve(it->second.Updates.front().Id);
+            const auto action = quest && quest->formID == id ? it.value().Advance(quest->IsStopped(), m_frameSeconds) : Action::Discard;
+            if (action == Action::Wait)
+                continue;
+            auto updates = std::move(it.value().Updates);
+            m_restarts.erase(it);
+            if (action == Action::Discard)
+            {
+                spdlog::warn("[QuestSync] unconfirmed stop quest={:X}; skipped restart", id);
+                Reply("A quest could not restart safely. Check !quests.");
+                continue;
+            }
+            for (const auto& update : updates)
+                OnQuestUpdate(update);
+        }
     }
     if (m_heldStages.empty())
         return;
@@ -693,6 +722,17 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
     {
         if (!Eligible(pQuest))
             return;
+        auto pending = m_restarts.find(formId);
+        if (pending != m_restarts.end())
+        {
+            if (!pending.value().Push(aUpdate))
+            {
+                m_restarts.erase(pending);
+                spdlog::warn("[QuestSync] invalid or oversized restart queue quest={:X}", formId);
+                Reply("A quest could not restart safely. Check !quests.");
+            }
+            return;
+        }
         const bool start = aUpdate.Status == NotifyQuestUpdate::Started;
         auto queued = m_heldStages.find(formId);
         if (queued != m_heldStages.end() &&
@@ -711,11 +751,13 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
             m_confirmation = {};
             m_list.clear();
             ScopedQuestOverride guard;
-            if (!pQuest->IsStopped() && (!StopQuest(formId) || !pQuest->IsStopped()))
-            {
-                spdlog::warn("[QuestSync] could not finish prior run quest={:X}; restart skipped", formId);
-                return;
-            }
+            if (!pQuest->IsStopped())
+                StopQuest(formId);
+        }
+        if (start && !(pQuest->flags & TESQuest::RunOnce) && m_stopped.contains(formId) && !pQuest->IsStopped())
+        {
+            m_restarts[formId].Push(aUpdate);
+            return;
         }
         const bool history = pQuest->alreadyRun || pQuest->currentStage != 0 || m_stopped.contains(formId);
         if (aUpdate.Status == NotifyQuestUpdate::StageUpdate && m_stopped.contains(formId))

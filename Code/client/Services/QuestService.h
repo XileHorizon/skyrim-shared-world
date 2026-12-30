@@ -4,6 +4,7 @@
 #include <Events/EventDispatcher.h>
 #include <Games/Events.h>
 #include <Structs/QuestCommand.h>
+#include <Services/QuestRestart.h>
 #include <atomic>
 #include <chrono>
 #include <string>
@@ -103,6 +104,7 @@ private:
     World& m_world;
     // Keyed by quest form ID
     Map<uint32_t, HeldStages> m_heldStages{};
+    Map<uint32_t, QuestSync::PendingRestart> m_restarts{};
 
     std::atomic_bool m_shared{};
     std::atomic_bool m_loaded{};

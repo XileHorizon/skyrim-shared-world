@@ -1024,3 +1024,40 @@ TEST_CASE("Stop Start Stage in one batch ends only the previous repeatable run",
         REQUIRE_FALSE(live.TakeStopForRestart(true, false));
     }
 }
+
+#include "../client/Services/QuestRestart.h"
+
+TEST_CASE("StageWait cannot consume a repeat start and the following stages", "[quest][restart]")
+{
+    using Action = PendingRestart::Action;
+    for (bool repairing : {false, true})
+    {
+        LiveQueue prior;
+        prior.Track(20, 1);
+        if (repairing)
+            REQUIRE(prior.Defer());
+        prior.StopAfter = true;
+        REQUIRE(prior.TakeStopForRestart(true, false));
+        PendingRestart next;
+        NotifyQuestUpdate update;
+        update.Id = GameId(0, 42);
+        update.ClientQuestType = 1;
+        update.Status = NotifyQuestUpdate::Started;
+        update.Stage = 0;
+        REQUIRE(next.Push(update));
+        update.Status = NotifyQuestUpdate::StageUpdate;
+        update.Stage = 20;
+        REQUIRE(next.Push(update));
+        REQUIRE(next.Advance(false, 1.) == Action::Wait);
+        REQUIRE(next.Advance(false, 0.) == Action::Wait);
+        REQUIRE(next.Advance(true, .1) == Action::Deliver);
+        REQUIRE(next.Updates.size() == 2);
+        REQUIRE(next.Updates[0].Status == NotifyQuestUpdate::Started);
+        REQUIRE(next.Updates[1] == update);
+        REQUIRE(next.Advance(false, 59.) == Action::Discard);
+        next.Updates.resize(QuestSnapshot::kMaxStages);
+        REQUIRE_FALSE(next.Push(update));
+        next = {};
+        REQUIRE_FALSE(next.Push(update));
+    }
+}

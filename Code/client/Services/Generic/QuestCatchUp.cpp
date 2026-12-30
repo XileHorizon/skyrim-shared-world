@@ -114,6 +114,11 @@ BSTEventResult QuestService::OnEvent(const TESLoadGameEvent*, const EventDispatc
 
 void QuestService::ResetView(uint32_t aEpoch, bool aPublisher, bool aOwnerLoading) noexcept
 {
+    if (aOwnerLoading && !m_restarts.empty())
+    {
+        spdlog::info("[QuestSync] discarding {} pending restarts on owner load", m_restarts.size());
+        m_restarts.clear();
+    }
     for (auto it = m_heldStages.begin(); it != m_heldStages.end(); ++it)
         it.value().ResetView(aOwnerLoading);
     if (m_repairId)
@@ -129,6 +134,7 @@ void QuestService::ResetView(uint32_t aEpoch, bool aPublisher, bool aOwnerLoadin
 void QuestService::LeaveSync() noexcept
 {
     ++m_session;
+    m_restarts.clear();
     ResetView();
     m_readySince = {};
     m_applied = m_unsafe = 0;
@@ -366,7 +372,7 @@ void QuestService::CatchUp() noexcept
     {
         const auto& owner = m_view.Targets[m_view.Cursor++];
         auto* pQuest = Resolve(owner.Id);
-        if (!pQuest || m_heldStages.contains(pQuest->formID))
+        if (!pQuest || m_heldStages.contains(pQuest->formID) || m_restarts.contains(pQuest->formID))
             continue;
         const auto local = ReadProgress(pQuest, owner.Id);
         const auto diff = Compare(pQuest, {owner, local});
@@ -489,7 +495,7 @@ void QuestService::HandleCommand(QuestSync::Command aCommand) noexcept
         return Reply("Quest no longer available. Run !quests again.");
     if (const char* reason = Busy(pQuest))
         return Reply(fmt::format("Quest sync busy: {}.", reason));
-    if (m_heldStages.contains(pQuest->formID))
+    if (m_heldStages.contains(pQuest->formID) || m_restarts.contains(pQuest->formID))
         return Reply("Quest sync busy: waiting for a live update or fragment.");
 
     const Listing now{*pOwner, ReadProgress(pQuest, pOwner->Id)};
