@@ -389,7 +389,8 @@ void WorldMemoryService::OnUpdate(const UpdateEvent&) noexcept
             continue;
         if (!obs.TryRepair(authority, SafeToKill(actor, npc)))
         {
-            Warn(obs, id, name, "Death not applied. Check matching saves.");
+            if (obs.PersistentBlock(now))
+                Warn(obs, id, name, "Death not applied. Check matching saves.");
             continue;
         }
         if (m_loaded)

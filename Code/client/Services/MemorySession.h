@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <chrono>
 #include <map>
 #include <set>
 
@@ -31,6 +32,20 @@ struct MemorySession
         uint8_t Reports{};
         bool DiedDuringPause{};
 
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point BlockedSince{}, LastBlock{};
+
+        bool PersistentBlock(Clock::time_point aNow) noexcept
+        {
+            if (Attempts >= 2)
+                return true; // the second attempt was still unsuccessful on a later scan
+            // Ignore isolated busy frames, load screens and gaps away from this actor.
+            if (LastBlock == Clock::time_point{} || aNow - LastBlock > std::chrono::seconds(2))
+                BlockedSince = aNow;
+            LastBlock = aNow;
+            return aNow - BlockedSince >= std::chrono::seconds(15);
+        }
+
         void Observe(bool aDead, bool aEvent, bool aRemembered, bool aPaused = false) noexcept
         {
             if (!aDead)
@@ -54,6 +69,7 @@ struct MemorySession
         {
             if (!aAuthoritative || !aSafe || Attempts >= 2)
                 return false;
+            LastBlock = {};
             ++Attempts;
             AwaitingResult = true;
             return true;

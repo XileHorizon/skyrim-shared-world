@@ -99,3 +99,20 @@ TEST_CASE("Only permanent unique unprotected base records qualify for repair", "
     REQUIRE_FALSE(MemorySession::EligibleBase(unique, false, true, false));
     REQUIRE_FALSE(MemorySession::EligibleBase(unique, false, false, true));
 }
+
+TEST_CASE("Brief repair blocks and unloaded intervals do not warn", "[worldmemory]")
+{
+    using namespace std::chrono_literals;
+    MemorySession::Observation actor;
+    const auto start = MemorySession::Observation::Clock::time_point{} + 1s;
+    REQUIRE_FALSE(actor.PersistentBlock(start));
+    REQUIRE_FALSE(actor.PersistentBlock(start + 500ms));
+    for (int i = 0; i < 30; ++i)
+        REQUIRE_FALSE(actor.PersistentBlock(start + 20s + i * 500ms));
+    REQUIRE(actor.PersistentBlock(start + 35s));
+    REQUIRE(actor.TryRepair(true, true));
+    REQUIRE_FALSE(actor.PersistentBlock(start + 36s));
+    REQUIRE(actor.TryRepair(true, true));
+    REQUIRE_FALSE(actor.TryRepair(true, true));
+    REQUIRE(actor.PersistentBlock(start + 37s));
+}
