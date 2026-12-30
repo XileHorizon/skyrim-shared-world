@@ -769,7 +769,7 @@ TEST_CASE("Disabled shared quests leave stock chat and save-gated traffic alone"
     REQUIRE_FALSE(disabled.QuestNonce());
     REQUIRE_FALSE(disabled.Accepts(1, false));
     REQUIRE_FALSE(disabled.Report(42, true, true));
-    REQUIRE_FALSE(disabled.RepairAllowed(42, 1, 0, 0, false));
+    REQUIRE_FALSE(disabled.RepairAllowed(42, 1, true));
     REQUIRE_FALSE(View::AcceptGate(disabled.QuestNonce(), 0, 0));
 }
 

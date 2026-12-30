@@ -251,9 +251,6 @@ void WorldMemoryService::BeforeDiscovery() noexcept
         const auto* time = TimeData::Get();
         m_loadClock = MemorySession::CaptureClock(time && time->GameDaysPassed ? time->GameDaysPassed->f : -2);
         m_loadingNotice = m_enabled;
-        if (m_enabled)
-            for (auto entity : m_world.view<RemoteComponent>())
-                m_world.get<RemoteComponent>(entity).DeadEpoch = 0;
     }
     if (m_loadingNotice && m_transport.IsOnline())
     {
@@ -409,9 +406,8 @@ void WorldMemoryService::OnUpdate(const UpdateEvent&) noexcept
         }
         if (!remembered)
             continue;
-        const bool authority = !(local && remote) && (!remote || remote->CachedRefId == id) &&
-                               m_session.RepairAllowed(id, local ? local->OwnershipEpoch : 0, remote ? remote->OwnershipEpoch : 0,
-                                                       remote ? remote->DeadEpoch : 0, actor->GetExtension()->IsRemote());
+        const bool authority = m_session.RepairAllowed(id, local ? local->OwnershipEpoch : 0,
+                                                       !remote && actor->GetExtension()->IsLocal());
         if (!authority)
             continue;
         if (m_world.any_of<WaitingFor3D, WaitingForAssignmentComponent>(entity))

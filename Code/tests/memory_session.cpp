@@ -71,20 +71,18 @@ TEST_CASE("Only the current grant may apply remembered deaths", "[worldmemory]")
 {
     MemorySession s;
     s.Snapshot(true, {42}, {});
-    REQUIRE_FALSE(s.RepairAllowed(42, 0, 0, 0, false));
-    REQUIRE_FALSE(s.RepairAllowed(42, 1, 2, 2, true));
-    REQUIRE_FALSE(s.RepairAllowed(42, 0, 2, 1, true));
-    REQUIRE_FALSE(s.RepairAllowed(42, 1, 0, 0, true));
-    REQUIRE_FALSE(s.RepairAllowed(43, 1, 0, 0, false));
-    REQUIRE(s.RepairAllowed(42, 1, 0, 0, false));
-    REQUIRE(s.RepairAllowed(42, 0, 2, 2, true));
+    REQUIRE_FALSE(s.RepairAllowed(42, 0, true));
+    REQUIRE_FALSE(s.RepairAllowed(42, 1, false));
+    REQUIRE_FALSE(s.RepairAllowed(43, 1, true));
+    REQUIRE(s.RepairAllowed(42, 1, true));
+    REQUIRE_FALSE(s.RepairAllowed(42, 0, false));
     s.Snapshot(false, {}, {});
-    REQUIRE_FALSE(s.RepairAllowed(42, 1, 0, 0, false));
-    REQUIRE_FALSE(s.RepairAllowed(42, 0, 2, 2, true));
+    REQUIRE_FALSE(s.RepairAllowed(42, 1, true));
+    REQUIRE_FALSE(s.RepairAllowed(42, 0, false));
     s.Actors[42].Observe(false, false, true, true);
     s.Actors[42].Observe(true, true, true, true);
     s.Snapshot(true, {}, {42});
-    REQUIRE_FALSE(s.RepairAllowed(42, 0, 2, 2, true));
+    REQUIRE_FALSE(s.RepairAllowed(42, 0, false));
     REQUIRE(s.Report(42, true, true));
 }
 
@@ -115,4 +113,26 @@ TEST_CASE("Brief repair blocks and unloaded intervals do not warn", "[worldmemor
     REQUIRE(actor.TryRepair(true, true));
     REQUIRE_FALSE(actor.TryRepair(true, true));
     REQUIRE(actor.PersistentBlock(start + 37s));
+}
+
+TEST_CASE("Live death never depends on eligibility, grant or ledger", "[worldmemory]")
+{
+    enum class State { Off, Paused, Active };
+    enum class ActorKind { Alias, Protected, Follower, Ordinary };
+    for (auto kind : {ActorKind::Alias, ActorKind::Protected, ActorKind::Follower, ActorKind::Ordinary})
+        for (bool local : {false, true})
+            for (auto mode : {State::Off, State::Paused, State::Active})
+            {
+                MemorySession session;
+                if (mode != State::Off)
+                    session.Snapshot(true, {42}, {});
+                if (mode == State::Paused)
+                    session.Snapshot(false, {}, {});
+                REQUIRE_FALSE(session.KeepDead(42, true));
+                REQUIRE_FALSE(session.KeepDead(43, false));
+                REQUIRE(session.KeepDead(42, false) == (mode == State::Active));
+                const bool repair = session.Actors[42].TryRepair(session.RepairAllowed(42, local ? 1 : 0, local),
+                                                                 kind == ActorKind::Ordinary);
+                REQUIRE(repair == (mode == State::Active && local && kind == ActorKind::Ordinary));
+            }
 }

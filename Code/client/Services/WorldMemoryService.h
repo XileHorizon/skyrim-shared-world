@@ -20,13 +20,17 @@ struct WorldMemoryService final : BSTEventSink<TESLoadGameEvent>, BSTEventSink<T
     TP_NOCOPYMOVE(WorldMemoryService);
 
     // Assignment may observe, never mutate an actor. Defer unique NPC corrections to the main update.
-    bool Managed(Actor* apActor) const noexcept;
+    bool KeepDead(uint32_t aId, bool aIncomingDead = false) const noexcept
+    {
+        return m_enabled && !m_loaded && m_session.KeepDead(aId, aIncomingDead);
+    }
     void Observe(Actor* apActor) noexcept;
     void BeforeDiscovery() noexcept;
     bool ConsumeRollbackNotice() noexcept { return m_enabled && !m_loaded && m_session.ConsumeRollbackNotice(); }
     uint32_t QuestNonce() const noexcept { return m_enabled ? m_session.QuestNonce(m_loaded) : 0; }
 
 private:
+    bool Managed(Actor* apActor) const noexcept;
     BSTEventResult OnEvent(const TESLoadGameEvent*, const EventDispatcher<TESLoadGameEvent>*) override;
     BSTEventResult OnEvent(const TESDeathEvent*, const EventDispatcher<TESDeathEvent>*) override;
 

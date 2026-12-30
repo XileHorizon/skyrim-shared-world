@@ -139,13 +139,15 @@ struct MemorySession
         Undone.swap(aUndone);
     }
 
-    // The live grant and the memory must agree. A remote actor additionally
-    // needs an authoritative death in this exact ownership epoch.
-    bool RepairAllowed(uint32_t aId, uint32_t aLocal, uint32_t aRemote, uint32_t aDeadEpoch, bool aIsRemote) const
+    // Only veto bringing a remembered corpse back. Never intercept a live kill.
+    bool KeepDead(uint32_t aId, bool aIncomingDead) const
     {
-        if (!Active || !Dead.contains(aId))
-            return false;
-        return aIsRemote ? !aLocal && aRemote && aRemote == aDeadEpoch : aLocal && !aRemote;
+        return !aIncomingDead && Active && Dead.contains(aId);
+    }
+
+    bool RepairAllowed(uint32_t aId, uint32_t aLocalEpoch, bool aLocalOnly) const
+    {
+        return Active && aLocalOnly && aLocalEpoch && Dead.contains(aId);
     }
 
     bool Report(uint32_t aId, bool aOwner, bool aMapped) const

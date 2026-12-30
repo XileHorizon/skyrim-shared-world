@@ -71,23 +71,7 @@
 #include <Messages/NotifyActorTeleport.h>
 
 #include <World.h>
-#include <Forms/ActorValueInfo.h>
 #include <Games/TES.h>
-
-namespace
-{
-// Health in a spawn or transfer snapshot can already be stale. For managed
-// references only the live damage pipeline and the verified repair may kill.
-void ApplyValues(World& aWorld, Actor* apActor, const ActorValues& acValues)
-{
-    if (!aWorld.GetWorldMemoryService().Managed(apActor))
-        return apActor->SetActorValues(acValues);
-    ActorValues values = acValues;
-    values.ActorValuesList.erase(ActorValueInfo::kHealth);
-    values.ActorMaxValuesList.erase(ActorValueInfo::kHealth);
-    apActor->SetActorValues(values);
-}
-}
 
 CharacterService::CharacterService(World& aWorld, entt::dispatcher& aDispatcher, TransportService& aTransport) noexcept
     : m_world(aWorld)
@@ -165,9 +149,7 @@ void CharacterService::ReconcileActorData(
     if (!apActor)
         return;
 
-    if (auto* pRemote = m_world.try_get<RemoteComponent>(aEntity))
-        pRemote->DeadEpoch = acActorData.IsDead ? aOwnershipEpoch : 0;
-    ApplyValues(m_world, apActor, acActorData.InitialActorValues);
+    apActor->SetActorValues(acActorData.InitialActorValues);
 
     if (aApplyInventory)
     {
@@ -176,7 +158,7 @@ void CharacterService::ReconcileActorData(
             apActor->SetActorInventory(acActorData.InitialInventory);
     }
 
-    if (!m_world.GetWorldMemoryService().Managed(apActor) && apActor->IsDead() != acActorData.IsDead)
+    if (apActor->IsDead() != acActorData.IsDead)
     {
         if (acActorData.IsDead)
         {
@@ -185,7 +167,7 @@ void CharacterService::ReconcileActorData(
         }
         // Respawn resets the reference, which re-rolls leveled actors and reloads their 3D. The owner would
         // rediscover it as a new actor, so keep the local death and let the death state sync report it.
-        else if (aIsLocalOwner)
+        else if (aIsLocalOwner || m_world.GetWorldMemoryService().KeepDead(apActor->formID))
             spdlog::warn("Keeping actor {:X} dead although the server has it alive", apActor->formID);
         else
         {
@@ -379,7 +361,7 @@ void CharacterService::OnDisconnected(const DisconnectedEvent& acDisconnectedEve
         {
             auto& stage = pActor->GetExtension()->Reconciliation;
             // Don't leave the actor disabled if we disconnect before re-enabling it.
-            if (stage == ActorExtension::ReconciliationStage::WaitingForDisable && !pActor->IsDeleted())
+            if (stage == ActorExtension::ReconciliationStage::WaitingForDisable && !pActor->IsDeleted() && !m_world.GetWorldMemoryService().KeepDead(formId))
                 pActor->EnableImpl();
 
             stage = ActorExtension::ReconciliationStage::None;
@@ -554,7 +536,6 @@ void CharacterService::OnCharacterSpawn(const CharacterSpawnRequest& acMessage) 
         // A transfer was missed, so the updates relayed since then were dropped as stale. Catch up from the spawn state.
         spdlog::info("Adopting ownership epoch {} for spawned actor {:X}, the transfer from epoch {} was missed", acMessage.OwnershipEpoch, acMessage.ServerId, remoteComponent.OwnershipEpoch);
         remoteComponent.OwnershipEpoch = acMessage.OwnershipEpoch;
-        remoteComponent.DeadEpoch = acMessage.IsDead ? acMessage.OwnershipEpoch : 0;
 
         InventoryService::ApplyRemoteInventory(m_world, *remoteItor, acMessage.InventoryContent);
 
@@ -568,8 +549,8 @@ void CharacterService::OnCharacterSpawn(const CharacterSpawnRequest& acMessage) 
         {
             if (Actor* pActor = Cast<Actor>(TESForm::GetById(pFormIdComponent->Id)))
             {
-                ApplyValues(m_world, pActor, acMessage.InitialActorValues);
-                if (!acMessage.IsPlayer && !m_world.GetWorldMemoryService().Managed(pActor) && pActor->IsDead() != acMessage.IsDead)
+                pActor->SetActorValues(acMessage.InitialActorValues);
+                if (!acMessage.IsPlayer && pActor->IsDead() != acMessage.IsDead && !m_world.GetWorldMemoryService().KeepDead(pActor->formID, acMessage.IsDead))
                     acMessage.IsDead ? pActor->Kill() : pActor->Respawn();
             }
         }
@@ -662,7 +643,7 @@ void CharacterService::OnCharacterSpawn(const CharacterSpawnRequest& acMessage) 
     spdlog::info("CharacterSpawnRequest, server id: {:X}, form id: {:X}, dead: {}", acMessage.ServerId, pActor->formID, acMessage.IsDead);
 
     // Pending reconciliation re-enables the actor after applying the owner's pick.
-    if (!m_world.GetWorldMemoryService().Managed(pActor) && pActor->IsDisabled() && pActor->GetExtension()->Reconciliation != ActorExtension::ReconciliationStage::WaitingForDisable)
+    if (pActor->IsDisabled() && !m_world.GetWorldMemoryService().KeepDead(pActor->formID) && pActor->GetExtension()->Reconciliation != ActorExtension::ReconciliationStage::WaitingForDisable)
     {
         spdlog::warn("Disabled actor is being re-enabled: {:X}", pActor->formID);
         pActor->EnableImpl();
@@ -673,7 +654,7 @@ void CharacterService::OnCharacterSpawn(const CharacterSpawnRequest& acMessage) 
     pActor->rotation.x = acMessage.Rotation.x;
     pActor->rotation.z = acMessage.Rotation.y;
     pActor->MoveTo(PlayerCharacter::Get()->parentCell, acMessage.Position);
-    ApplyValues(m_world, pActor, acMessage.InitialActorValues);
+    pActor->SetActorValues(acMessage.InitialActorValues);
 
     pActor->GetExtension()->SetPlayer(acMessage.IsPlayer);
     if (acMessage.IsPlayer)
@@ -683,7 +664,7 @@ void CharacterService::OnCharacterSpawn(const CharacterSpawnRequest& acMessage) 
         m_world.emplace_or_replace<PlayerComponent>(*entity, acMessage.PlayerId);
     }
 
-    if (!m_world.GetWorldMemoryService().Managed(pActor) && pActor->IsDead() != acMessage.IsDead)
+    if (pActor->IsDead() != acMessage.IsDead && !m_world.GetWorldMemoryService().KeepDead(pActor->formID, acMessage.IsDead))
         acMessage.IsDead ? pActor->Kill() : pActor->Respawn();
 
     spdlog::info("Spawn Request Is summon {}", acMessage.IsPlayerSummon);
@@ -698,7 +679,7 @@ void CharacterService::OnCharacterSpawn(const CharacterSpawnRequest& acMessage) 
     if (acMessage.FormId != GameId{})
         ApplyLeveledNpcPick(pActor, acMessage.LeveledNpcPickId);
 
-    m_world.emplace_or_replace<RemoteComponent>(*entity, acMessage.ServerId, pActor->formID, acMessage.OwnershipEpoch).DeadEpoch = acMessage.IsDead ? acMessage.OwnershipEpoch : 0;
+    m_world.emplace_or_replace<RemoteComponent>(*entity, acMessage.ServerId, pActor->formID, acMessage.OwnershipEpoch);
 
     auto& interpolationComponent = InterpolationSystem::Setup(m_world, *entity);
     interpolationComponent.Position = acMessage.Position;
@@ -1722,7 +1703,7 @@ Actor* CharacterService::CreateCharacterForEntity(entt::entity aEntity) const no
     pActor->rotation.x = acMessage.Rotation.x;
     pActor->rotation.z = acMessage.Rotation.y;
     pActor->MoveTo(PlayerCharacter::Get()->parentCell, pInterpolationComponent->Position);
-    ApplyValues(m_world, pActor, acMessage.InitialActorValues);
+    pActor->SetActorValues(acMessage.InitialActorValues);
 
     pActor->GetExtension()->SetPlayer(acMessage.IsPlayer);
     if (acMessage.IsPlayer)
@@ -1732,7 +1713,7 @@ Actor* CharacterService::CreateCharacterForEntity(entt::entity aEntity) const no
         m_world.emplace_or_replace<PlayerComponent>(aEntity, acMessage.PlayerId);
     }
 
-    if (!m_world.GetWorldMemoryService().Managed(pActor) && pActor->IsDead() != acMessage.IsDead)
+    if (pActor->IsDead() != acMessage.IsDead && !m_world.GetWorldMemoryService().KeepDead(pActor->formID, acMessage.IsDead))
         acMessage.IsDead ? pActor->Kill() : pActor->Respawn();
 
     spdlog::info("Spawned character for entity, server id: {:X}", remoteComponent.Id);
@@ -1856,6 +1837,13 @@ void CharacterService::ProcessLeveledConforms() noexcept
 
             // A newer pick arrived during the rebuild; start its disable now.
             stage = ReconciliationStage::None;
+        }
+
+        if (m_world.GetWorldMemoryService().KeepDead(pActor->formID))
+        {
+            stage = ReconciliationStage::None;
+            it = m_pendingLeveledConforms.erase(it);
+            continue;
         }
 
         if (stage == ReconciliationStage::WaitingForDisable)
@@ -2111,7 +2099,7 @@ void CharacterService::RunRemoteUpdates() noexcept
 
         m_weaponDrawUpdates[pActor->formID] = {waitingFor3D.SpawnRequest.IsWeaponDrawn};
 
-        if (!m_world.GetWorldMemoryService().Managed(pActor) && pActor->IsDead() != waitingFor3D.SpawnRequest.IsDead)
+        if (pActor->IsDead() != waitingFor3D.SpawnRequest.IsDead && !m_world.GetWorldMemoryService().KeepDead(pActor->formID, waitingFor3D.SpawnRequest.IsDead))
             waitingFor3D.SpawnRequest.IsDead ? pActor->Kill() : pActor->Respawn();
 
         if (pActor->IsVampireLord())
