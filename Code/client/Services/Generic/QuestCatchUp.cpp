@@ -451,6 +451,20 @@ void QuestService::AdvanceRepair() noexcept
     if (m_job.Last && !Contains(local, *m_job.Last))
         return abortRepair("stage not marked done by the game");
 
+    Stages extra;
+    const bool compatible = m_job.Reconcile(local, extra);
+    if (!extra.empty())
+    {
+        spdlog::info("[QuestSync] game advanced quest={:X} extra=[{}] compatible={}", id, Numbers(extra), compatible);
+        if (m_job.Manual)
+            Reply(fmt::format("{}: game also ran stages {}.", QuestName(pQuest), Numbers(extra)));
+        for (uint16_t stage : extra)
+            if (Contains(*pOwner, stage))
+                m_repaired[id].insert(stage);
+    }
+    if (!compatible)
+        return abortRepair("local progress changed");
+
     ScopedQuestOverride guard;
     if (m_job.Remaining.empty())
     {
@@ -486,7 +500,7 @@ void QuestService::AdvanceRepair() noexcept
         return end();
     }
 
-    if (!m_job.ValidFor(*pOwner, diff) || !m_job.Unchanged(local) || !diff.Listed())
+    if (!m_job.ValidFor(*pOwner, diff) || !diff.Listed())
         return abortRepair("local progress changed");
     if (m_job.Start)
     {
@@ -497,6 +511,8 @@ void QuestService::AdvanceRepair() noexcept
         BeginRun(pQuest);
         m_job.Start = false;
         m_job.Before = ReadProgress(pQuest, pOwner->Id);
+        if (!m_job.Before.Done.empty())
+            Reply(fmt::format("{}: game ran initial stages {}.", QuestName(pQuest), Numbers(m_job.Before.Done)));
         // The quest may set its own initial stages while starting. Their
         // callbacks are queued on the runner just like ScriptSetStage's.
         for (uint16_t initial : m_job.Before.Done)

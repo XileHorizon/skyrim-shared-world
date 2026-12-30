@@ -277,23 +277,29 @@ TEST_CASE("Only a verified suffix can mirror terminal completion or stop", "[que
     REQUIRE(FinishRun(owner, local) == Terminal::Conflict);
 }
 
-TEST_CASE("An overtaking live stage cannot turn a planned suffix into a gap repair", "[quest]")
+TEST_CASE("Reconciliation requires Done and prunes only owner-approved extra stages", "[quest]")
 {
     QuestProgress owner{GameId(0, 5), 50, true, false, false, {10, 20, 30, 50}};
     QuestProgress local{owner.Id, 10, true, false, false, {10}};
     Repair job{owner, Compare(owner, local, true).Missing};
     job.Before = local;
-    REQUIRE(job.Unchanged(local));
+    Stages extra;
+    REQUIRE(job.Reconcile(local, extra));
     job.Advance();
     local.Current = 20;
-    REQUIRE_FALSE(job.Unchanged(local)); // current is not proof of Done
+    REQUIRE_FALSE(job.Reconcile(local, extra)); // current is not proof of Done
     REQUIRE(Compare(owner, local, true).Type == Kind::Conflict);
     local.Done.push_back(20);
-    REQUIRE(job.Unchanged(local));
+    REQUIRE(job.Reconcile(local, extra));
     local.Current = 50;
     local.Done.push_back(50);
     REQUIRE(Compare(owner, local, true).Type == Kind::Gap);
-    REQUIRE_FALSE(job.Unchanged(local));
+    REQUIRE(job.Reconcile(local, extra));
+    REQUIRE(extra == Stages{50});
+    REQUIRE(job.Remaining == Stages{30});
+    local.Done.push_back(60);
+    REQUIRE_FALSE(job.Reconcile(local, extra));
+    REQUIRE(extra == Stages{60});
 }
 
 TEST_CASE("Stage zero is not evidence of a start or a done stage", "[quest]")
@@ -372,4 +378,34 @@ TEST_CASE("Cleanup after completion survives pending fragments but never crosses
     guest.Running = false;
     REQUIRE_FALSE(AllowLive(false, !guest.Running, guest.Completed, true, true));
     REQUIRE_FALSE(Compare(owner, guest, true).Automatic());
+}
+
+TEST_CASE("Stage 20 runs 30 during its fragment before the next repair tick", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 40, true, false, false, {10, 20, 30, 40}};
+    for (bool single : {false, true})
+    {
+        QuestProgress guest{owner.Id, 10, true, false, false, {10}};
+        Repair job{owner, single ? Stages{20} : Compare(owner, guest, true).Missing, single, false, single};
+        job.Before = guest;
+        LiveQueue pending;
+        pending.Track(20, 1);
+        job.Advance();
+        guest.Done.push_back(20);
+        REQUIRE_FALSE(job.Ready(.5, !pending.Idle()));
+        guest.Current = 30;
+        guest.Done.push_back(30);
+        REQUIRE(pending.Finish(20));
+        REQUIRE(job.Ready(0, !pending.Idle()));
+        Stages extra;
+        REQUIRE(job.Reconcile(guest, extra));
+        REQUIRE(extra == Stages{30});
+        REQUIRE(job.ValidFor(owner, Compare(owner, guest, true)));
+        if (single)
+            REQUIRE(job.Remaining.empty());
+        else
+            REQUIRE(job.Remaining == Stages{40});
+        REQUIRE(job.Reconcile(guest, extra));
+        REQUIRE(extra.empty());
+    }
 }

@@ -148,21 +148,35 @@ struct Repair
     double Pause{};
     double SceneSeconds{};
     std::optional<uint16_t> Last{};
-    // A live stage or another script overtaking us invalidates the plan.
-    // In particular it must not turn a forward repair into an unconfirmed gap.
     QuestProgress Before{};
     bool ConfirmedGap{};
 
-    bool Unchanged(const QuestProgress& acNow) const noexcept
+    // A fragment can call SetStage itself. Never replay that work or grow a
+    // manual selection. Missing previous progress still signals a different run.
+    bool Reconcile(const QuestProgress& acNow, Stages& aExtra) noexcept
     {
+        aExtra.clear();
         if (!Last)
             return Before == acNow;
-        if (!Contains(acNow, *Last) || acNow.Done.size() != Before.Done.size() + 1)
+        if (acNow.Id != Owner.Id || !Contains(acNow, *Last))
             return false;
         for (uint16_t stage : Before.Done)
             if (!Contains(acNow, stage))
                 return false;
-        return acNow.Current == Before.Current || acNow.Current == *Last;
+        bool compatible = true;
+        for (uint16_t stage : acNow.Done)
+        {
+            if (stage == *Last || Contains(Before, stage))
+                continue;
+            aExtra.push_back(stage);
+            if (!Contains(Owner, stage))
+                compatible = false;
+        }
+        if (!compatible)
+            return false;
+        std::erase_if(Remaining, [&](uint16_t stage) { return Contains(acNow, stage); });
+        Before = acNow;
+        return true;
     }
 
     bool Ready(double aSeconds, bool aWaiting) noexcept
