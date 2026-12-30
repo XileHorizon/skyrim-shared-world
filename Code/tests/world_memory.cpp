@@ -256,3 +256,32 @@ TEST_CASE("Death keys require a unique mapping on the reporting connection", "[w
     ids[1] = 6;
     REQUIRE_FALSE(WorldPlugins(names, ids, standard, lite).Valid);
 }
+
+TEST_CASE("Stalled owner readings cannot preserve a post-save death", "[worldmemory]")
+{
+    const State::Key key{"sample.esp", 42};
+    for (int scale : {1, 20, 60})
+        for (int gap : {1, 3, 5, 10, 60, 190})
+        {
+            CAPTURE(scale, gap);
+            const auto day = [=](double seconds) { return 10. + scale * seconds / 86400.; };
+            State state;
+            state.OwnerClock(9, true);
+            state.OwnerClock(day(0), false);
+            const double load = float(day(gap));
+            REQUIRE(state.RecordDeath(key, "", gap));
+            State restart;
+            REQUIRE(restart.FromText(state.ToText()));
+            REQUIRE(restart.IsDead(key));
+            REQUIRE(restart.HasLaterDeaths(load));
+            restart.OwnerClock(day(gap + 10), false);
+            restart.OwnerLeft();
+            REQUIRE(restart.OwnerClock(load + day(2) - 10, true, 3, false, load) == State::ClockResult::kUnconfirmed);
+            REQUIRE(restart.OwnerClock(load + day(5) - 10, false, 3, false, load) == State::ClockResult::kRolledBack);
+            restart.OwnerClock(load + day(5) - 10, false, 3, true, load);
+            REQUIRE_FALSE(restart.IsDead(key));
+        }
+    State bad;
+    REQUIRE_FALSE(bad.FromText("worldmemory 1\nclock 10 20 10\nlate|19|test.esp|42|x\nend 1\n"));
+    REQUIRE_FALSE(bad.FromText("worldmemory 1\nclock 10 20 10\nlate|100001|test.esp|42|x\nend 1\n"));
+}

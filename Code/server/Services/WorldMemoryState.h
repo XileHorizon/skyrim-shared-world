@@ -53,7 +53,7 @@ struct WorldMemoryState
     void OwnerLeft();
 
     // Remembers a death. False if it was known already or memory is off (no owner seen yet, or paused).
-    bool RecordDeath(const Key& acKey, const std::string& acName);
+    bool RecordDeath(const Key& acKey, const std::string& acName, double aSampleAge = 3.);
     // Undoes everything after aDays; whoever died since is listed as alive again.
     void RollBackTo(double aDays, bool aExactLoad = false);
     // Takes the deaths of another (older) memory, keeping our own clock. Whoever is dead now but not there is alive again.
@@ -80,7 +80,7 @@ private:
         std::string Name{};
     };
 
-    [[nodiscard]] double Stamp() const noexcept;
+    [[nodiscard]] double Stamp(double aSampleAge) const noexcept;
 
     std::map<Key, Record> m_records;
     double m_first{-1.0};        // the owner's clock when this memory began

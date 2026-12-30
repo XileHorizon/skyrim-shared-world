@@ -44,10 +44,12 @@ checks retain the one-game-minute detection margin; a stale reconnect alone
 pauses rather than undoing anything.
 
 After a verified backup, deaths stamped strictly after the load clock are
-forgotten. Online stamps include a 3-second sample at up to 60× plus 6 game
-seconds of slack. This can forget a death just before the save; the verified
+forgotten. Online stamps allow the greater of three seconds and the actual
+age of the last reading at 60×, plus six game seconds of slack. Delayed
+deaths beyond the normal window use a **late** record; older servers will
+reject such a ledger, so keep an independent pre-upgrade backup. This can forget a death just before the save; the verified
 owner can confirm a still-dead NPC under current actor authority. Deaths
-while the owner is away count at session start. No NPCs are resurrected.
+while the owner is away count at session start. Memory never resurrects NPCs. Normal live sync can still respawn a guest corpse.
 An out-of-step corpse can still produce a named warning. Plot ownership
 stays put; a plot owner's older save can change which pieces are shown.
 

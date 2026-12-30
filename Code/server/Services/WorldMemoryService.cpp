@@ -160,7 +160,7 @@ void WorldMemoryService::OnRequest(const PacketEvent<WorldMemoryRequest>& acPack
             if (!m_recheck.contains(key) || !m_state.ConfirmCorpse(key, m_players.at(id).ConfirmedLoad, Verified(id)))
                 return;
         }
-        else if (!m_state.RecordDeath(key, msg.Name.c_str()))
+        else if (!m_state.RecordDeath(key, msg.Name.c_str(), (GameServer::Get()->GetTick() - m_lastReading) / 1000.0))
         {
             m_invalid = true;
             Broadcast("World memory full. Paused; check server.");

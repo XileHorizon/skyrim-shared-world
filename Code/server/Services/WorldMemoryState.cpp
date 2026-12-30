@@ -79,12 +79,17 @@ void WorldMemoryState::OwnerLeft()
     m_low = -1.0;
 }
 
-double WorldMemoryState::Stamp() const noexcept
+double WorldMemoryState::Stamp(double aSampleAge) const noexcept
 {
     // While the owner is away their clock stands still, and they usually come back a little before it: the last
     // minutes they didn't save. That must not undo what others did meanwhile, so it counts as done when their last
     // session began. Only an owner save from before that session undoes it.
-    return m_ownerOnline ? m_clock + kSample : m_sessionStart;
+    if (!m_ownerOnline)
+        return m_sessionStart;
+    // Doors and stalls can delay the next sample. Bias towards forgetting,
+    // never towards killing an NPC that was alive at the save boundary.
+    const double window = (60. * std::max(3., aSampleAge) + 6.) / 86400.;
+    return std::min(100000. + kSample, m_clock + window);
 }
 
 std::string WorldMemoryState::Canonical(std::string aPlugin)
@@ -125,12 +130,12 @@ bool WorldMemoryState::CanRestore(const WorldMemoryState& acOther) const noexcep
     return true;
 }
 
-bool WorldMemoryState::RecordDeath(const Key& acKey, const std::string& acName)
+bool WorldMemoryState::RecordDeath(const Key& acKey, const std::string& acName, double aSampleAge)
 {
-    if (!HasClock() || m_paused || !ValidKey(acKey) || acName.size() > 128 || IsDead(acKey) ||
+    if (!std::isfinite(aSampleAge) || aSampleAge < 0 || !HasClock() || m_paused || !ValidKey(acKey) || acName.size() > 128 || IsDead(acKey) ||
         (!m_records.contains(acKey) && m_records.size() >= kMaxRecords))
         return false;
-    m_records[acKey] = Record{true, Stamp(), acName};
+    m_records[acKey] = Record{true, Stamp(aSampleAge), acName};
     return true;
 }
 
@@ -229,7 +234,9 @@ std::string WorldMemoryState::ToText() const
         for (char& c : name)
             if (static_cast<unsigned char>(c) < 0x20 || c == '|')
                 c = ' ';
-        out << (record.Dead ? "dead|" : "undone|") << record.Stamp << '|' << key.first << '|' << std::hex << key.second << std::dec << '|' << name << '\n';
+        // Explicitly mark a delayed sample; keep legacy dead/undone bounds strict.
+        const bool late = record.Dead && record.Stamp > m_clock + kSample;
+        out << (late ? "late|" : record.Dead ? "dead|" : "undone|") << record.Stamp << '|' << key.first << '|' << std::hex << key.second << std::dec << '|' << name << '\n';
     }
     out << "end " << m_records.size() << '\n';
     return out.str();
@@ -296,17 +303,19 @@ bool WorldMemoryState::FromText(const std::string& acText)
         std::getline(fields, name);
         if (std::count(line.begin(), line.end(), '|') != 4 || name.size() > 128 ||
             std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 32; }) ||
-            parts.size() != 4 || (parts[0] != "dead" && parts[0] != "undone") || parts[2].empty())
+            parts.size() != 4 || (parts[0] != "dead" && parts[0] != "late" && parts[0] != "undone") || parts[2].empty())
             return false;
 
         Record record;
-        record.Dead = parts[0] == "dead";
+        const bool late = parts[0] == "late";
+        record.Dead = late || parts[0] == "dead";
         record.Name = name;
         uint32_t id = 0;
         std::istringstream stamp(parts[1]), hex(parts[3]);
         stamp.imbue(std::locale::classic());
         if (!(stamp >> record.Stamp) || !stamp.eof() || !std::isfinite(record.Stamp) ||
-            record.Stamp < loaded.m_first || record.Stamp > loaded.m_clock + kSample ||
+            record.Stamp < loaded.m_first || record.Stamp > 100000. + kSample ||
+            late != (record.Stamp > loaded.m_clock + kSample) ||
             parts[3].find_first_not_of("0123456789abcdefABCDEF") != std::string::npos ||
             !(hex >> std::hex >> id) || !hex.eof())
             return false;
