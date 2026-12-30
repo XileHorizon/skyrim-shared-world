@@ -45,7 +45,14 @@ WorldMemoryService::WorldMemoryService(World& aWorld, entt::dispatcher& aDispatc
     if (m_invalid)
         spdlog::error("[WorldMemory] Unreadable or invalid ledger; paused. Repair offline and restart.");
     else
-        CheckRestore();
+    {
+        const auto request = m_root / WorldStore::kEnroll;
+        m_enrollPending = WorldFiles::Read(request, text) != Status::Missing;
+        if (m_enrollPending)
+            spdlog::warn("[WorldMemory] Enrollment pending at {}; waiting for the sole matching owner.", request.string());
+        else
+            CheckRestore();
+    }
 }
 
 WorldMemoryService::~WorldMemoryService() noexcept
@@ -56,7 +63,7 @@ WorldMemoryService::~WorldMemoryService() noexcept
 
 bool WorldMemoryService::Active() const noexcept
 {
-    return Enabled() && !m_invalid && !m_writes.Failed && !m_restorePending && !m_ambiguous &&
+    return Enabled() && !m_invalid && !m_writes.Failed && !m_restorePending && !m_enrollPending && !m_ambiguous &&
            m_owner.Ready() && m_state.HasClock() && m_state.Identity() && !m_state.IsPaused();
 }
 
@@ -164,6 +171,25 @@ void WorldMemoryService::HandleClock(Player& aPlayer, const WorldMemoryRequest& 
     const uint64_t now = GameServer::Get()->GetTick();
     const double elapsed = (now - m_lastReading) / 1000.0;
     m_lastReading = now;
+    if (m_enrollPending)
+    {
+        const uint64_t previous = m_state.Identity();
+        const auto result = WorldStore::Enroll(m_root, m_state, acMessage.Identity);
+        if (result != WorldStore::RestoreResult::Applied)
+        {
+            m_invalid = result == WorldStore::RestoreResult::Unconsumed;
+            if (m_invalid || !m_ambiguous || aHello)
+            {
+                spdlog::warn("[WorldMemory] Enrollment {}. Stored: {}, candidate: {}. Check request, restore file and storage.",
+                             m_invalid ? "saved but request remains; remove and restart" : "not applied", previous, acMessage.Identity);
+                Broadcast("Owner enrollment paused; check server log.");
+            }
+            m_ambiguous = true;
+            return;
+        }
+        m_enrollPending = false;
+        spdlog::info("[WorldMemory] Explicit owner enrollment {} -> {} committed; verified before-enroll backup.", previous, acMessage.Identity);
+    }
     // Never silently assign a pre-binding ledger to the next character of the same name.
     if ((m_state.HasClock() && !m_state.Identity()) || !m_state.Bind(acMessage.Identity))
     {
@@ -171,7 +197,7 @@ void WorldMemoryService::HandleClock(Player& aPlayer, const WorldMemoryRequest& 
         m_state.OwnerLeft();
         if (!m_ambiguous || aHello)
         {
-            spdlog::warn("[WorldMemory] Owner does not match or legacy file needs offline enrollment. Candidate: {}", acMessage.Identity);
+            spdlog::warn("[WorldMemory] Unverified owner. For a confirmed appearance change only, request: enroll {} {}", m_state.Identity(), acMessage.Identity);
             Broadcast("Unverified world owner. Memory paused; check server.");
         }
         m_ambiguous = true;
@@ -274,6 +300,8 @@ void WorldMemoryService::OnUpdate(const UpdateEvent&) noexcept
 
 void WorldMemoryService::CheckRestore() noexcept
 {
+    if (m_enrollPending)
+        return;
     using Result = WorldStore::RestoreResult;
     const bool wasPending = m_restorePending;
     const auto result = WorldStore::Restore(m_root, m_state, m_writes);

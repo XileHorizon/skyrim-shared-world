@@ -15,7 +15,6 @@
 #include <Actor.h>
 #include <Games/ActorExtension.h>
 #include <Forms/TESNPC.h>
-#include <Forms/TESRace.h>
 #include <Forms/TESFaction.h>
 #include <ExtraData/ExtraDataList.h>
 #include <bit>
@@ -70,7 +69,7 @@ namespace
 uint64_t Identity() noexcept
 {
     const auto* npc = Cast<TESNPC>(PlayerCharacter::Get()->baseForm);
-    if (!npc || !npc->raceForm.race || !npc->faceMorphs)
+    if (!npc || !npc->faceMorphs)
         return 0;
     const char* name = npc->fullName.value.AsAscii();
     if (!name || !*name)
@@ -79,7 +78,7 @@ uint64_t Identity() noexcept
     const auto mix = [&](uint32_t value) { hash = (hash ^ value) * 1099511628211ull; };
     for (; *name; ++name)
         mix(static_cast<unsigned char>(*name));
-    mix(npc->raceForm.race->formID & 0xffffff);
+    // Race can change during transformations; it is not a save identifier.
     mix(npc->actorData.actorBaseFlags & 1);
     for (uint32_t preset : npc->faceMorphs->presets)
         mix(preset);

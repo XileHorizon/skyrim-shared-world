@@ -36,6 +36,13 @@ struct WorldMemoryState
     static std::string Canonical(std::string aPlugin);
     // First enrollment binds the clock to the mapped character appearance, not just a name.
     bool Bind(uint64_t aIdentity) noexcept;
+    bool Rebind(uint64_t aPrevious, uint64_t aCandidate) noexcept
+    {
+        if (!HasClock() || m_identity != aPrevious || !aCandidate || aPrevious == aCandidate)
+            return false;
+        m_identity = aCandidate;
+        return true;
+    }
     uint64_t Identity() const noexcept { return m_identity; }
     bool CanRestore(const WorldMemoryState& acOther) const noexcept;
     void OwnerLeft();

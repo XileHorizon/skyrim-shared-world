@@ -51,6 +51,7 @@ private:
     bool m_invalid{};
     WorldStore::Writes m_writes;
     bool m_restorePending{};
+    bool m_enrollPending{};
     bool m_ambiguous{};
     WorldStore::ClockCheck m_check;
     uint64_t m_lastReading{};

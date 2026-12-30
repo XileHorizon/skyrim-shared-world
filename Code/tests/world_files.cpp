@@ -246,3 +246,60 @@ TEST_CASE("Rollback stays pending across a clock rebound or a failed backup", "[
     REQUIRE(saved == before);
     REQUIRE_FALSE(WorldFiles::Detail::BackupNumber("world-memory-0000000001-20200101-000000-manual.txt"));
 }
+
+TEST_CASE("Owner enrollment needs the exact old and live fingerprint and verified backup", "[worldfiles][worldmemory]")
+{
+    using namespace WorldStore;
+    using R = RestoreResult;
+    Scratch scratch;
+    const auto& root = scratch.Dir;
+    WorldMemoryState state;
+    REQUIRE(state.Bind(17));
+    state.OwnerClock(100, true);
+    REQUIRE(state.RecordDeath({"test.esp", 42}, ""));
+    const auto before = state.ToText();
+    REQUIRE(Write(root / kFile, before));
+    REQUIRE_FALSE(state.Bind(31));
+    REQUIRE(Enroll(root, state, 31) == R::Pending);
+    for (const auto* invalid : {"enroll 0 31", "enroll 17 0", "enroll 17 30", "enroll 17 31\nextra", "31", ""})
+    {
+        REQUIRE(Write(root / kEnroll, invalid));
+        REQUIRE(Enroll(root, state, 31) == R::Pending);
+        REQUIRE(state.ToText() == before);
+    }
+    REQUIRE(Write(root / kEnroll, "enroll 17 31\r\n"));
+    REQUIRE(Write(root / kRestore, before));
+    REQUIRE(Enroll(root, state, 31) == R::Pending);
+    REQUIRE(fs::remove(root / kRestore));
+    REQUIRE(Write(root / kBackups, "blocked"));
+    REQUIRE(Enroll(root, state, 31) == R::Pending);
+    REQUIRE(fs::exists(root / kEnroll));
+    REQUIRE(fs::remove(root / kBackups));
+    std::string text;
+    REQUIRE(Read(root / kFile, text) == Status::Ok);
+    REQUIRE(text == before);
+    REQUIRE(Enroll(root, state, 31) == R::Applied);
+    REQUIRE_FALSE(fs::exists(root / kEnroll));
+    REQUIRE(Read(fs::directory_iterator(root / kBackups)->path(), text) == Status::Ok);
+    REQUIRE(text == before);
+    REQUIRE(state.Identity() == 31);
+    REQUIRE(state.Clock() == 100);
+    REQUIRE(state.IsDead({"test.esp", 42}));
+    REQUIRE(Read(root / kFile, text) == Status::Ok);
+    REQUIRE(text == state.ToText());
+    REQUIRE(Write(root / kEnroll, "enroll 17 31"));
+    REQUIRE(Enroll(root, state, 31) == R::Pending);
+}
+
+TEST_CASE("A legacy ledger needs an explicit enrollment too", "[worldfiles][worldmemory]")
+{
+    using namespace WorldStore;
+    Scratch scratch;
+    WorldMemoryState state;
+    state.OwnerClock(10, true);
+    REQUIRE(Write(scratch.Dir / kFile, state.ToText()));
+    REQUIRE(Write(scratch.Dir / kEnroll, "enroll 0 29"));
+    REQUIRE(Enroll(scratch.Dir, state, 0) == RestoreResult::Pending);
+    REQUIRE(Enroll(scratch.Dir, state, 29) == RestoreResult::Applied);
+    REQUIRE(state.Identity() == 29);
+}

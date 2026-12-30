@@ -7,6 +7,7 @@ namespace WorldStore
 {
 namespace fs = std::filesystem;
 inline constexpr char kFile[] = "world_memory.txt";
+inline constexpr char kEnroll[] = "world_memory_enroll.txt";
 inline constexpr char kRestore[] = "world_memory_restore.txt";
 inline constexpr char kBackups[] = "world_memory_backups";
 
@@ -57,6 +58,38 @@ private:
 };
 
 enum class RestoreResult { Missing, Pending, Applied, Unconsumed };
+
+// Only called for the sole connected, configured owner. Exact comparison
+// binds the operator's one-shot request to both the ledger and the live save.
+inline RestoreResult Enroll(const fs::path& acRoot, WorldMemoryState& aState, uint64_t aCandidate) noexcept
+{
+    using Status = WorldFiles::Status;
+    const auto path = acRoot / kEnroll;
+    std::string request, original, check;
+    if (WorldFiles::Read(path, request) != Status::Ok ||
+        WorldFiles::Read(acRoot / kRestore, check) != Status::Missing ||
+        WorldFiles::Read(acRoot / kFile, original) != Status::Ok)
+        return RestoreResult::Pending;
+
+    const auto expected = "enroll " + std::to_string(aState.Identity()) + " " + std::to_string(aCandidate);
+    if (request != expected && request != expected + "\n" && request != expected + "\r\n")
+        return RestoreResult::Pending;
+
+    WorldMemoryState next = aState;
+    WorldMemoryState disk;
+    if (!disk.FromText(original) || disk.ToText() != aState.ToText() ||
+        !next.Rebind(aState.Identity(), aCandidate) ||
+        !WorldFiles::Backup(acRoot / kBackups, original, "before-enroll") ||
+        WorldFiles::Read(path, check) != Status::Ok || check != request ||
+        !WorldFiles::Write(acRoot / kFile, next.ToText()))
+        return RestoreResult::Pending;
+
+    aState = std::move(next);
+    std::error_code error;
+    if (WorldFiles::Read(path, check) != Status::Ok || check != request || !fs::remove(path, error))
+        return RestoreResult::Unconsumed;
+    return RestoreResult::Applied;
+}
 
 inline RestoreResult Restore(const fs::path& acRoot, WorldMemoryState& aState, Writes& aWrites) noexcept
 {
