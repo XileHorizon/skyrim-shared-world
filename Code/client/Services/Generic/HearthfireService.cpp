@@ -176,7 +176,7 @@ void HearthfireService::OnUpdate(const UpdateEvent&) noexcept
         Publish(HearthfireTools{true});
         return;
     }
-    if (m_blocked.exchange(false))
+    if (m_blocked.exchange(false) && !m_warned)
         Utils::ShowHudMessage("Building is locked until the server confirms you own this plot.");
 
     const char* cpName = PlayerName();
@@ -227,16 +227,15 @@ void HearthfireService::OnUpdate(const UpdateEvent&) noexcept
             continue;
         }
 
-        if (!pSite)
-            continue; // missing data isn't a negative scan
         TESForm* pDeed = TESForm::GetById(m_pMod->GetFormId(cInfo.Deed));
-        if (!pDeed)
+        const bool cHasDeed = pDeed && PlayerCharacter::Get()->GetItemCountInInventory(pDeed) > 0;
+        if (!pSite || !m_session.CanReport(index, cpName, cHasDeed, !pSite->IsDisabled()))
+        {
+            if (cOwner)
+                Warn("This save cannot confirm plot ownership. Building locked; shared layout unchanged.");
             continue;
-        const bool cHasDeed = PlayerCharacter::Get()->GetItemCountInInventory(pDeed) > 0;
-        // A marker alone can have been saved by a visitor. Require a deed for a first claim.
-        if (!cOwner && !cHasDeed)
-            continue;
-        plot.Allowed = cOwner && (cHasDeed || !pSite->IsDisabled());
+        }
+        plot.Allowed = cOwner;
 
         HearthfireRequest request;
         auto& report = request.Payload;
@@ -276,6 +275,9 @@ void HearthfireService::Show(uint8_t aHouse) noexcept
     {
         if (m_loaded)
             return;
+        // A guest's display must never manufacture proof of a purchase.
+        if (id == kHouses[aHouse].SiteMarker)
+            continue;
         const uint32_t cFormId = m_pMod->GetFormId(id);
         auto* pRef = Cast<TESObjectREFR>(TESForm::GetById(cFormId));
         if (!pRef)

@@ -52,6 +52,17 @@ struct HearthfireSession
         return std::binary_search(cBuilt.begin(), cBuilt.end(), aPiece);
     }
 
+    // The server name reserves the plot, but isn't proof that this save
+    // owns it. First claims still require the actual deed.
+    bool CanReport(uint8_t aHouse, const char* apName, bool aDeed, bool aSiteEnabled) const noexcept
+    {
+        if (aHouse >= Answers.size() || !Ready() || !apName || !*apName || Name != apName)
+            return false;
+        if (Answers[aHouse].Kind == HearthfireKind::Clear)
+            return aDeed;
+        return CanBuild(aHouse, apName) && (aDeed || aSiteEnabled);
+    }
+
     bool CanBuild(uint8_t aHouse, const char* apName) const noexcept
     {
         return aHouse < Answers.size() && apName && *apName && Name == apName && Ready() && Answers[aHouse].Owner == Name;

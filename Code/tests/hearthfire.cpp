@@ -245,3 +245,28 @@ TEST_CASE("Hearthfire: requests and replies reject the opposite direction", "[he
     CheckHearthfireWire<HearthfireRequest>(report, false);
     CheckHearthfireWire<NotifyHearthfire>(report, true);
 }
+
+TEST_CASE("Hearthfire: same-name or pre-purchase saves cannot replace a layout", "[hearthfire]")
+{
+    HearthfireSession session;
+    HearthfireState state;
+    REQUIRE(state.Update("Owner", Report()));
+    session.Reset();
+    session.Name = "Owner";
+    REQUIRE_FALSE(session.CanReport(0, "Owner", true, true));
+    for (uint8_t i = 0; i < 3; ++i)
+        REQUIRE(session.Accept(state.Snapshot(i, session.Nonce)));
+    const auto stored = state.Snapshot(0, session.Nonce);
+    auto empty = stored;
+    empty.Built.clear();
+    REQUIRE_FALSE(session.CanReport(0, "Owner", false, false));
+    if (session.CanReport(0, "Owner", false, false))
+        state.Update("Owner", empty);
+    REQUIRE(state.Snapshot(0, session.Nonce) == stored);
+    REQUIRE(session.CanReport(0, "Owner", false, true));
+    REQUIRE(session.CanReport(0, "Owner", true, false));
+    REQUIRE_FALSE(session.CanReport(0, "Guest", true, true));
+    REQUIRE_FALSE(session.CanReport(1, "Owner", false, true));
+    REQUIRE(session.CanReport(1, "Owner", true, false));
+    REQUIRE_FALSE(session.CanReport(3, "Owner", true, true));
+}
