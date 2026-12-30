@@ -163,13 +163,11 @@ void QuestService::OnSync(const NotifyQuestSync& acMessage) noexcept
     }
 }
 
+// Only a different save closes the live relay. Quests often advance while a door's
+// loading screen is up, and nothing resends a stage that is dropped here.
 bool QuestService::LiveReady(uint32_t aSession) const noexcept
 {
-    auto* pPlayer = PlayerCharacter::Get();
-    auto* pUI = UI::Get();
-    const bool loading = m_loaded || !pPlayer || !pPlayer->parentCell || !pUI ||
-                         pUI->GetMenuOpen(BSFixedString("Loading Menu")) || pUI->GetMenuOpen(BSFixedString("Main Menu"));
-    return QuestSync::LiveReady(m_world.GetTransport().IsOnline(), m_world.GetPartyService().IsInParty(), loading, aSession, m_session.load());
+    return QuestSync::LiveReady(m_world.GetTransport().IsOnline(), m_world.GetPartyService().IsInParty(), m_loaded, aSession, m_session.load());
 }
 
 bool QuestService::UpdateShared(double aDelta) noexcept
@@ -189,14 +187,18 @@ bool QuestService::UpdateShared(double aDelta) noexcept
 
     auto& transport = m_world.GetTransport();
     auto& party = m_world.GetPartyService();
-    if (!LiveReady(m_session.load()))
+    // Loading screens pause the clocks and queues below, not the relay itself.
+    auto* pPlayer = PlayerCharacter::Get();
+    auto* pUI = UI::Get();
+    if (!LiveReady(m_session.load()) || !pPlayer || !pPlayer->parentCell || !pUI || pUI->GetMenuOpen(BSFixedString("Loading Menu")) ||
+        pUI->GetMenuOpen(BSFixedString("Main Menu")))
     {
         m_readySince = {};
         return false;
     }
 
     // Always tick live queues, including during identity and storage failures.
-    m_frameSeconds = UI::Get()->numPausesGame ? 0. : std::clamp(aDelta, 0., 0.25);
+    m_frameSeconds = pUI->numPausesGame ? 0. : std::clamp(aDelta, 0., 0.25);
     const uint32_t nonce = m_world.GetWorldMemoryService().QuestNonce();
     if (m_questNonce != nonce)
     {
