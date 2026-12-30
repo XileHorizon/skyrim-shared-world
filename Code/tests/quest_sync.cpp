@@ -467,3 +467,129 @@ TEST_CASE("A changing conflict or repeated frame is not several matching snapsho
     REQUIRE_FALSE(window.Persistent(owner, guest, 6, 620));
     REQUIRE(window.Persistent(owner, guest, 7, 650));
 }
+
+TEST_CASE("A live 40 cannot overtake 20 and 30 before the first snapshot or while busy", "[quest]")
+{
+    for (bool busy : {false, true})
+    {
+        QuestProgress guest{GameId(0, 5), 10, true, false, false, {10}};
+        QuestProgress owner{guest.Id, 30, true, false, false, {10, 20, 30}};
+        QuestSnapshot snapshot;
+        snapshot.Kind = QuestSnapshot::Type::Snapshot;
+        snapshot.Epoch = 1;
+        snapshot.Quests.push_back(owner);
+        View view;
+        view.Reset(1);
+        if (busy)
+            view.Receive(snapshot);
+        LiveQueue live;
+        const auto diff = view.Received ? Compare(*view.Find(guest.Id), guest, true) : Difference{};
+        live.AfterRepair = LiveQueue::ShouldDefer(view.Received, false, diff);
+        REQUIRE(live.AfterRepair);
+        live.Stages.push_back(40);
+        REQUIRE_FALSE(live.ExpireDeferral(10));
+        REQUIRE_FALSE(live.BlocksRepair());
+        if (!busy)
+            view.Receive(snapshot);
+        Repair job{owner, Compare(*view.Find(guest.Id), guest, true).Missing};
+        Stages extra;
+        for (uint16_t stage : {20, 30})
+        {
+            REQUIRE(job.Remaining.front() == stage);
+            job.Before = guest;
+            job.Advance();
+            live.Track(stage, 1);
+            REQUIRE_FALSE(job.Ready(.5, live.BlocksRepair()));
+            guest.Done.push_back(stage);
+            guest.Current = stage;
+            REQUIRE(live.Finish(stage));
+            REQUIRE(job.Ready(0, live.BlocksRepair()));
+            REQUIRE(job.Reconcile(guest, extra));
+        }
+        REQUIRE(job.Remaining.empty());
+        REQUIRE_FALSE(LiveQueue::ShouldDefer(true, false, Compare(owner, guest, true)));
+        guest.Done.push_back(live.Stages.front());
+        REQUIRE(guest.Done == Stages{10, 20, 30, 40});
+    }
+}
+
+TEST_CASE("An itemless pause and extending owner snapshots keep the live tail ordered", "[quest]")
+{
+    QuestProgress guest{GameId(0, 5), 10, true, false, false, {10}};
+    QuestProgress owner{guest.Id, 30, true, false, false, {10, 20, 30}};
+    Repair job{owner, Compare(owner, guest, true).Missing};
+    job.Before = guest;
+    job.Advance();
+    guest.Current = 20;
+    guest.Done.push_back(20);
+    LiveQueue live;
+    REQUIRE_FALSE(job.Ready(.25, live.BlocksRepair()));
+    live.AfterRepair = LiveQueue::ShouldDefer(true, true, {});
+    REQUIRE(live.AfterRepair);
+    live.Stages = {40, 50};
+    live.StopAfter = true;
+    REQUIRE_FALSE(live.BlocksRepair());
+    owner.Done.push_back(40);
+    owner.Current = 40;
+    REQUIRE(job.Refresh(owner));
+    REQUIRE(job.Refresh(owner));
+    REQUIRE(job.Remaining == Stages{30, 40});
+    REQUIRE(job.Ready(.25, live.BlocksRepair()));
+    Stages extra;
+    for (uint16_t stage : {30, 40})
+    {
+        REQUIRE(job.Reconcile(guest, extra));
+        REQUIRE(job.ValidFor(owner, Compare(owner, guest, true)));
+        REQUIRE(job.Remaining.front() == stage);
+        job.Advance();
+        guest.Current = stage;
+        guest.Done.push_back(stage);
+        REQUIRE(job.Ready(.5, live.BlocksRepair()));
+    }
+    REQUIRE(job.Reconcile(guest, extra));
+    REQUIRE(job.Remaining.empty());
+    std::erase_if(live.Stages, [&](uint16_t stage) { return Contains(guest, stage); });
+    REQUIRE(live.Stages == Stages{50});
+    REQUIRE(live.StopAfter);
+    REQUIRE(FinishRun(owner, guest) == Terminal::None);
+}
+
+TEST_CASE("Snapshot extensions do not grow manual choices or bypass the automatic budget", "[quest]")
+{
+    QuestProgress owner{GameId(0, 5), 30, true, false, false, {10, 20, 30}};
+    Repair manual{owner, {20}, true, false, true};
+    Repair automatic{owner, {20, 30}};
+    automatic.Advance();
+    owner.Done.insert(owner.Done.end(), {40, 50, 60, 70, 80, 90, 100});
+    owner.Current = 100;
+    REQUIRE(manual.Refresh(owner));
+    REQUIRE(manual.Remaining == Stages{20});
+    REQUIRE(automatic.Refresh(owner));
+    REQUIRE(automatic.Limited);
+    REQUIRE(automatic.Remaining == Stages{30, 40, 50, 60, 70, 80, 90});
+    owner.Done.pop_back();
+    REQUIRE_FALSE(automatic.Refresh(owner)); // rollback
+    owner.Done.push_back(110);
+    REQUIRE_FALSE(manual.Refresh(owner)); // branch change
+}
+
+TEST_CASE("A missing snapshot or long busy interval cannot swallow a live stage or stop", "[quest]")
+{
+    LiveQueue live;
+    live.AfterRepair = LiveQueue::ShouldDefer(false, false, {});
+    live.Stages.push_back(40);
+    live.StopAfter = true;
+    REQUIRE_FALSE(live.ExpireDeferral(59));
+    REQUIRE(live.Defer());
+    live.Stages.push_back(50);
+    live.Track(30, 1);
+    REQUIRE_FALSE(live.ExpireDeferral(0));
+    REQUIRE(live.ExpireDeferral(1));
+    REQUIRE_FALSE(live.AfterRepair);
+    REQUIRE(live.BlocksRepair());
+    REQUIRE(live.Finish(30));
+    REQUIRE(live.Stages == Stages{40, 50});
+    REQUIRE(live.StopAfter);
+    REQUIRE_FALSE(live.ExpireDeferral(60));
+    REQUIRE_FALSE(live.Defer());
+}

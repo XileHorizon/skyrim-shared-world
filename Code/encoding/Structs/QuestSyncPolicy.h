@@ -150,6 +150,37 @@ struct Repair
     std::optional<uint16_t> Last{};
     QuestProgress Before{};
     bool ConfirmedGap{};
+    size_t Applied{};
+    bool Limited{};
+
+    // Only accept an ordered extension of the same run. Keep a manual
+    // selection fixed even when the referenced owner snapshot moves on.
+    bool Refresh(const QuestProgress& acOwner) noexcept
+    {
+        if (Owner == acOwner)
+            return true;
+        if (Owner.Id != acOwner.Id || acOwner.Failed || (!Owner.Running && acOwner.Running) ||
+            (Owner.Completed && !acOwner.Completed) || Owner.Done.size() > acOwner.Done.size() ||
+            !std::equal(Owner.Done.begin(), Owner.Done.end(), acOwner.Done.begin()))
+            return false;
+        const auto first = acOwner.Done.begin() + Owner.Done.size();
+        if (acOwner.Current != Owner.Current && std::find(first, acOwner.Done.end(), acOwner.Current) == acOwner.Done.end())
+            return false;
+        if (!Manual && !Limited)
+        {
+            for (auto it = first; it != acOwner.Done.end(); ++it)
+            {
+                if (Applied + Remaining.size() >= 8)
+                {
+                    Limited = true;
+                    break;
+                }
+                Remaining.push_back(*it);
+            }
+        }
+        Owner = acOwner;
+        return true;
+    }
 
     // A fragment can call SetStage itself. Never replay that work or grow a
     // manual selection. Missing previous progress still signals a different run.
@@ -187,6 +218,7 @@ struct Repair
 
     void Advance() noexcept
     {
+        ++Applied;
         Last = Remaining.front();
         Remaining.erase(Remaining.begin());
         Pause = .5;
@@ -204,7 +236,7 @@ struct Repair
         if (acDiff.Type == Kind::Gap && !Last && !ConfirmedGap)
             return false;
         for (uint16_t stage : acDiff.Missing)
-            if (!Single && std::find(Remaining.begin(), Remaining.end(), stage) == Remaining.end())
+            if (!Manual && !Limited && std::find(Remaining.begin(), Remaining.end(), stage) == Remaining.end())
                 return false;
         return true;
     }
@@ -220,6 +252,39 @@ struct LiveQueue
     bool Detached{};
     double FragmentSeconds{};
     double SceneSeconds{};
+
+    // A guest can receive live updates before the first owner snapshot,
+    // during a pause, or while a different quest is being repaired. The
+    // tail must not itself block the repair whose fragments it waits for.
+    bool AfterRepair{};
+    double DeferredSeconds{};
+
+    bool BlocksRepair() const noexcept { return !PendingItems.empty() || (!AfterRepair && (!Stages.empty() || StopAfter)); }
+
+    static bool ShouldDefer(bool aReceived, bool aRepairing, const Difference& acDiff) noexcept
+    {
+        return !aReceived || aRepairing || acDiff.Automatic();
+    }
+
+    static constexpr double kDeferralLimit = 60.;
+
+    bool Defer() noexcept
+    {
+        // Adding another stage or stop must never restart this queue's deadline.
+        AfterRepair = DeferredSeconds < kDeferralLimit;
+        return AfterRepair;
+    }
+
+    bool ExpireDeferral(double aSeconds) noexcept
+    {
+        if (!AfterRepair)
+            return false;
+        DeferredSeconds += aSeconds;
+        if (DeferredSeconds < kDeferralLimit)
+            return false;
+        AfterRepair = false;
+        return true;
+    }
 
     bool SkipStaleHead(uint16_t aCurrent) noexcept
     {

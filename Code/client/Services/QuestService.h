@@ -65,6 +65,8 @@ private:
     bool UpdateShared(double aDelta) noexcept;
     void Publish() noexcept;
     void CatchUp() noexcept;
+    bool BeginAutomatic(TESQuest* apQuest, const QuestSync::Listing& acEntry, const QuestSync::Difference& acDiff) noexcept;
+    bool WaitForCatchUp(TESQuest* apQuest, HeldStages& aHeld) noexcept;
     bool Eligible(TESQuest*) const noexcept;
     void ResetView(uint32_t aEpoch = 0, bool aPublisher = false) noexcept;
     TESQuest* Resolve(GameId aId) noexcept;

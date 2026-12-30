@@ -313,24 +313,54 @@ void QuestService::CatchUp() noexcept
             Review(pQuest, diff, diff.Type == Kind::Behind ? "manual catch-up available" : Label(diff.Type));
             continue;
         }
-        if (Busy(pQuest))
-            continue; // Never force historical replay through a scene. Retry on the next snapshot.
-        const auto attempts = m_repaired.find(pQuest->formID);
-        if (attempts != m_repaired.end() && attempts->second.contains(diff.Missing.front()))
-        {
-            Review(pQuest, diff, "stage already attempted");
-            continue;
-        }
-        m_repairId = pQuest->formID;
-        m_job = {owner, diff.Missing};
-        m_job.Before = local;
-        return;
+        if (BeginAutomatic(pQuest, {owner, local}, diff))
+            return;
     }
     if (m_view.Cursor == m_view.Targets.size() && m_unplayed != m_lastUnplayed)
     {
         spdlog::info("[QuestSync] skipped {} inactive owner quests never played here", m_unplayed);
         m_lastUnplayed = m_unplayed;
     }
+}
+
+bool QuestService::BeginAutomatic(TESQuest* apQuest, const QuestSync::Listing& acEntry, const QuestSync::Difference& acDiff) noexcept
+{
+    if (m_repairId || Busy(apQuest) || !acDiff.Automatic())
+        return false;
+    const auto attempts = m_repaired.find(apQuest->formID);
+    if (attempts != m_repaired.end() && attempts->second.contains(acDiff.Missing.front()))
+    {
+        Review(apQuest, acDiff, "stage already attempted");
+        return false;
+    }
+    m_repairId = apQuest->formID;
+    m_job = {acEntry.Owner, acDiff.Missing};
+    m_job.Before = acEntry.Local;
+    return true;
+}
+
+// Also covers a snapshot already scanned while this quest was busy or
+// waiting on an earlier live fragment. Do not wait another snapshot cycle.
+bool QuestService::WaitForCatchUp(TESQuest* apQuest, HeldStages& aHeld) noexcept
+{
+    if (m_world.GetPartyService().IsLeader())
+        return false;
+    if (!m_view.Received || m_repairId == apQuest->formID)
+        return true;
+
+    GameId id{};
+    if (!m_world.GetModSystem().GetServerModId(apQuest->formID, id))
+        return false;
+    const auto* pOwner = m_view.Find(id);
+    if (!pOwner || Resolve(id) != apQuest)
+        return false;
+    const QuestSync::Listing entry{*pOwner, ReadProgress(apQuest, id)};
+    const auto diff = Compare(apQuest, entry);
+    if (!diff.Automatic())
+        return false;
+    if (m_repairId || Busy(apQuest) || aHeld.BlocksRepair())
+        return true;
+    return BeginAutomatic(apQuest, entry, diff);
 }
 
 void QuestService::HandleCommand(QuestSync::Command aCommand) noexcept
@@ -418,7 +448,7 @@ void QuestService::AdvanceRepair() noexcept
         m_job = {};
         m_repairId = 0;
     };
-    if (!pQuest || pQuest->formID != id || !pOwner || *pOwner != m_job.Owner)
+    if (!pQuest || pQuest->formID != id || !pOwner || !m_job.Refresh(*pOwner))
     {
         spdlog::info("[QuestSync] cancelled quest={:X} owner progress changed or unavailable", id);
         if (m_job.Manual)
@@ -427,7 +457,8 @@ void QuestService::AdvanceRepair() noexcept
     }
     // OnUpdate drains live queues (including the five-second deadline) even
     // during dialogue or combat. Never force a historical stage through a scene.
-    if (!m_job.Ready(m_frameSeconds, m_heldStages.contains(id)))
+    auto held = m_heldStages.find(id);
+    if (!m_job.Ready(m_frameSeconds, held != m_heldStages.end() && held->second.BlocksRepair()))
         return;
     if (Busy(pQuest))
     {
@@ -473,8 +504,9 @@ void QuestService::AdvanceRepair() noexcept
     ScopedQuestOverride guard;
     if (m_job.Remaining.empty())
     {
-        // A selected single stage must not close a quest with other gaps.
-        if (!m_job.Single || diff.Missing.empty())
+        // Do not close over an unselected tail, including newer live stages.
+        const bool partial = (m_job.Manual || m_job.Limited) && !diff.Missing.empty();
+        if (!partial)
         {
             const auto action = FinishRun(*pOwner, local);
             if (action == Terminal::Conflict)
@@ -493,6 +525,12 @@ void QuestService::AdvanceRepair() noexcept
             }
             if (action == Terminal::Stop)
             {
+                if (held != m_heldStages.end() && !held->second.Stages.empty())
+                {
+                    // A newer live stage must drain before this snapshot stop.
+                    held.value().StopAfter = true;
+                    return end();
+                }
                 StopQuest(id);
                 m_stopped.insert(id);
                 spdlog::info("[QuestSync] stop quest={:X} epoch={}", id, m_view.Epoch);
@@ -501,7 +539,8 @@ void QuestService::AdvanceRepair() noexcept
             }
         }
         if (m_view.Notified.insert(id).second || m_job.Manual)
-            Reply(fmt::format("{}: {}.", QuestName(pQuest), m_job.Single ? "selected stage applied" : "caught up"));
+            Reply(fmt::format("{}: {}.", QuestName(pQuest), m_job.Single ? "selected stage applied" :
+                              (partial ? "selected stages applied" : "caught up")));
         return end();
     }
 

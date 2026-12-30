@@ -144,6 +144,18 @@ void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
                 continue;
             }
 
+            if (pHeld->ExpireDeferral(m_frameSeconds))
+            {
+                spdlog::warn("[QuestSync] catch-up timeout quest={:X} after 60s; releasing {} live stages stop={}",
+                             questFormId, pHeld->Stages.size(), pHeld->StopAfter);
+                if (m_repairId == questFormId)
+                {
+                    if (m_job.Manual)
+                        Reply(fmt::format("{}: repair interrupted by live updates.", QuestName(pQuest)));
+                    m_job = {};
+                    m_repairId = 0;
+                }
+            }
             if (!pHeld->PendingItems.empty())
             {
                 const uint16_t waiting = pHeld->PendingItems.front();
@@ -151,6 +163,12 @@ void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
                     continue;
                 spdlog::warn("[QuestSync] fragment timeout quest={:X} stage={} stop={} after 5s; continuing",
                              questFormId, waiting, pHeld->StopAfter);
+            }
+            if (pHeld->AfterRepair)
+            {
+                if (WaitForCatchUp(pQuest, *pHeld))
+                    continue;
+                pHeld->AfterRepair = false;
             }
             if (pHeld->Stages.empty())
             {
@@ -550,7 +568,7 @@ void QuestService::HoldStage(TESQuest* apQuest, uint16_t aStage) noexcept
             stages.insert(it, aStage);
     }
 
-    spdlog::info("Holding member quest stage {} for {:X} until no playing scene of it checks it", aStage, apQuest->formID);
+    spdlog::info("Holding live quest stage {} for {:X} behind pending work", aStage, apQuest->formID);
 }
 
 static void ApplyHeldStages(TESQuest* apQuest, HeldStages& aHeld, size_t aCount) noexcept
@@ -694,6 +712,29 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
     // and scripts ran), so hold it, and the stages after it, until the scene gets there or reaches it itself.
     const bool cIsLeaderStage = aUpdate.Status == NotifyQuestUpdate::StageUpdate && m_world.GetPartyService().IsLeader();
     HeldStages* pHeld = m_shared || cIsLeaderStage || aUpdate.Status == NotifyQuestUpdate::Stopped ? GetHeldStages(formId, pQuest) : nullptr;
+    if (m_shared && !m_world.GetPartyService().IsLeader() && !pQuest->IsStopped() &&
+        (aUpdate.Status == NotifyQuestUpdate::StageUpdate || aUpdate.Status == NotifyQuestUpdate::Stopped))
+    {
+        // A queued stop seals the tail, but it must not mark the local quest
+        // stopped until the earlier repair and live stages have drained.
+        if (pHeld && pHeld->StopAfter)
+            return;
+        const bool repairing = m_repairId == formId;
+        QuestSync::Difference diff;
+        if (!repairing && m_view.Received)
+        {
+            if (const auto* pOwner = m_view.Find(aUpdate.Id))
+                diff = Compare(pQuest, {*pOwner, ReadProgress(pQuest, aUpdate.Id)});
+        }
+        if (HeldStages::ShouldDefer(m_view.Received, repairing, diff))
+        {
+            pHeld = &m_heldStages[formId];
+            if (pHeld->Defer())
+            {
+                spdlog::info("[QuestSync] queued behind catch-up quest={:X} stage={} status={}", formId, aUpdate.Stage, aUpdate.Status);
+            }
+        }
+    }
     if ((cIsLeaderStage && (pHeld || IsCheckedByPlayingScene(pQuest, aUpdate.Stage))) ||
         (m_shared && pHeld && aUpdate.Status == NotifyQuestUpdate::StageUpdate))
     {
@@ -703,7 +744,8 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
 
     if (m_shared && aUpdate.Status == NotifyQuestUpdate::Stopped)
     {
-        m_stopped.insert(formId);
+        if (!pHeld || !pHeld->AfterRepair)
+            m_stopped.insert(formId);
         if (pHeld)
         {
             // Never force the remaining scripts through a scene just because a stop arrived.
