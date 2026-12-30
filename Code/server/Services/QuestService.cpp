@@ -37,7 +37,7 @@ bool QuestService::SyncMisc() noexcept
     return bEnableMiscQuestSync;
 }
 
-void QuestService::Reset(PartyService::Party& aParty) noexcept
+void QuestService::Reset(PartyService::Party& aParty, bool aOwnerLoading) noexcept
 {
     if (!Enabled())
         return;
@@ -52,7 +52,7 @@ void QuestService::Reset(PartyService::Party& aParty) noexcept
     for (Player* pMember : aParty.Members)
     {
         const bool cOwner = pMember->GetId() == aParty.LeaderPlayerId && aParty.QuestOpen;
-        reset.Data.Kind = !aParty.QuestOpen ? QuestSnapshot::Type::Pause : cOwner ? QuestSnapshot::Type::Publish : QuestSnapshot::Type::Reset;
+        reset.Data.Kind = aOwnerLoading ? QuestSnapshot::Type::OwnerLoading : !aParty.QuestOpen ? QuestSnapshot::Type::Pause : cOwner ? QuestSnapshot::Type::Publish : QuestSnapshot::Type::Reset;
         reset.Nonce = memory.ActiveNonce(pMember->GetId());
         pMember->Send(reset);
     }

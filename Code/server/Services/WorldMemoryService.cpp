@@ -115,6 +115,10 @@ void WorldMemoryService::OnRequest(const PacketEvent<WorldMemoryRequest>& acPack
         {
             m_owner.Confirmed = false;
             m_state.OwnerLeft();
+            // Signal the boundary even when a ledger fault already closed publication.
+            if (QuestService::Enabled())
+                if (auto* party = m_world.GetPartyService().GetPlayerParty(&player))
+                    m_world.GetQuestService().Reset(*party, true);
             Broadcast("Owner loading a save. Memory paused.", true);
         }
         return;

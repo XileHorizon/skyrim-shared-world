@@ -274,6 +274,29 @@ struct LiveQueue
     // tail must not itself block the repair whose fragments it waits for.
     bool AfterRepair{};
     double DeferredSeconds{};
+    bool AwaitSnapshot{};
+    bool OwnerLoading{};
+
+    void ResetView(bool aLoad) noexcept
+    {
+        if (!AfterRepair)
+            return;
+        AwaitSnapshot = true;
+        OwnerLoading |= aLoad; // later resets must not downgrade a known save boundary
+    }
+
+    // A deferred tail is evidence from a previous view. Only the new
+    // complete snapshot can vouch for it, including an explicit stop.
+    size_t Revalidate(const QuestProgress* apOwner) noexcept
+    {
+        if (!AwaitSnapshot)
+            return 0;
+        AwaitSnapshot = OwnerLoading = false;
+        const size_t before = Stages.size() + StopAfter;
+        std::erase_if(Stages, [&](uint16_t stage) { return !apOwner || !Contains(*apOwner, stage); });
+        StopAfter = StopAfter && apOwner && !apOwner->Running;
+        return before - Stages.size() - StopAfter;
+    }
 
     bool BlocksRepair() const noexcept { return !PendingItems.empty() || (!AfterRepair && (!Stages.empty() || StopAfter)); }
 
@@ -299,6 +322,9 @@ struct LiveQueue
         if (DeferredSeconds < kDeferralLimit)
             return false;
         AfterRepair = false;
+        if (OwnerLoading)
+            Revalidate(nullptr);
+        AwaitSnapshot = OwnerLoading = false;
         return true;
     }
 

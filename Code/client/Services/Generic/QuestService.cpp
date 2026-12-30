@@ -147,10 +147,11 @@ void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
                 continue;
             }
 
+            const bool loading = pHeld->OwnerLoading;
             if (pHeld->ExpireDeferral(m_frameSeconds))
             {
-                spdlog::warn("[QuestSync] catch-up timeout quest={:X} after 60s; releasing {} live stages stop={}",
-                             questFormId, pHeld->Stages.size(), pHeld->StopAfter);
+                spdlog::warn("[QuestSync] catch-up timeout quest={:X} after 60s; {}", questFormId,
+                             loading ? "discarded pre-load updates" : "releasing live updates");
                 if (m_repairId == questFormId)
                 {
                     if (m_job.Manual)

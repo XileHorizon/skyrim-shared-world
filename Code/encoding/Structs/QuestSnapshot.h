@@ -27,6 +27,7 @@ struct QuestSnapshot
         Invalid,
         Hello,    // client loaded a save
         Pause,    // no verified publisher; invalidate old work
+        OwnerLoading, // do not release pre-load deferred work on timeout
         Reset,    // server invalidates previous snapshots
         Publish,  // reset and ask the owner to publish
         Snapshot, // complete replacement, never a merge

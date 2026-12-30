@@ -70,7 +70,7 @@ private:
     bool BeginAutomatic(TESQuest* apQuest, const QuestSync::Listing& acEntry, const QuestSync::Difference& acDiff) noexcept;
     bool WaitForCatchUp(TESQuest* apQuest, HeldStages& aHeld) noexcept;
     bool Eligible(TESQuest*) const noexcept;
-    void ResetView(uint32_t aEpoch = 0, bool aPublisher = false) noexcept;
+    void ResetView(uint32_t aEpoch = 0, bool aPublisher = false, bool aOwnerLoading = false) noexcept;
     TESQuest* Resolve(GameId aId) noexcept;
     QuestProgress ReadProgress(TESQuest* apQuest, GameId aId) noexcept;
     QuestSync::Difference Compare(TESQuest* apQuest, const QuestSync::Listing& acEntry) noexcept;

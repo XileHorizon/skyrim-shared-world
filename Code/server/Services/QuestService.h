@@ -16,7 +16,7 @@ public:
 
     static bool Enabled() noexcept;
     static bool SyncMisc() noexcept;
-    void Reset(PartyService::Party& aParty) noexcept;
+    void Reset(PartyService::Party& aParty, bool aOwnerLoading = false) noexcept;
 
 private:
     void OnSync(const PacketEvent<QuestSyncRequest>& acMessage) noexcept;

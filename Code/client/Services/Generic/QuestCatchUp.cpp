@@ -112,8 +112,10 @@ BSTEventResult QuestService::OnEvent(const TESLoadGameEvent*, const EventDispatc
     return BSTEventResult::kOk;
 }
 
-void QuestService::ResetView(uint32_t aEpoch, bool aPublisher) noexcept
+void QuestService::ResetView(uint32_t aEpoch, bool aPublisher, bool aOwnerLoading) noexcept
 {
+    for (auto it = m_heldStages.begin(); it != m_heldStages.end(); ++it)
+        it.value().ResetView(aOwnerLoading);
     if (m_repairId)
         spdlog::info("[QuestSync] cancelling quest={:X} on view reset; waiting for fresh snapshot", m_repairId);
     m_view.Reset(aEpoch, aPublisher);
@@ -144,9 +146,9 @@ void QuestService::OnSync(const NotifyQuestSync& acMessage) noexcept
     if (!m_shared || m_loaded || !m_world.GetPartyService().IsInParty() || !data.Valid())
         return;
 
-    if (data.Kind == SyncType::Pause)
+    if (data.Kind == SyncType::Pause || data.Kind == SyncType::OwnerLoading)
     {
-        ResetView();
+        ResetView(0, false, data.Kind == SyncType::OwnerLoading);
         return;
     }
     if (!QuestSync::View::AcceptGate(m_world.GetWorldMemoryService().QuestNonce(), m_questNonce, acMessage.Nonce))
@@ -158,7 +160,20 @@ void QuestService::OnSync(const NotifyQuestSync& acMessage) noexcept
     }
     else if (data.Kind == SyncType::Snapshot && !m_world.GetPartyService().IsLeader())
     {
+        if (!QuestSync::AcceptSnapshot(true, m_view.Epoch, data) || m_view.Publisher)
+            return;
         m_view.Receive(data);
+        for (auto it = m_heldStages.begin(); it != m_heldStages.end(); ++it)
+        {
+            if (!it->second.AwaitSnapshot)
+                continue;
+            GameId id{};
+            const auto* owner = m_world.GetModSystem().GetServerModId(it->first, id) &&
+                                m_world.GetModSystem().GetGameId(id) == it->first ? m_view.Find(id) : nullptr;
+            const size_t dropped = it.value().Revalidate(owner);
+            if (dropped)
+                spdlog::info("[QuestSync] discarded {} stale deferred updates quest={:X} after view reset", dropped, it->first);
+        }
         m_unplayed = 0;
     }
 }
@@ -398,7 +413,9 @@ bool QuestService::BeginAutomatic(TESQuest* apQuest, const QuestSync::Listing& a
 // waiting on an earlier live fragment. Do not wait another snapshot cycle.
 bool QuestService::WaitForCatchUp(TESQuest* apQuest, HeldStages& aHeld) noexcept
 {
-    if (!QuestReady() || m_world.GetPartyService().IsLeader())
+    if (aHeld.AwaitSnapshot || !QuestReady())
+        return true;
+    if (m_world.GetPartyService().IsLeader())
         return false;
     if (!m_view.Received || m_repairId == apQuest->formID)
         return true;

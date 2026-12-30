@@ -943,3 +943,52 @@ TEST_CASE("Pending fragments do not swallow genuine guest progress", "[quest][ec
     REQUIRE(held.Finish(20));
     REQUIRE_FALSE(RepairEcho(false, &owner, 30));
 }
+
+TEST_CASE("Deferred stages and stop need proof after a reset, not just an open ledger", "[quest][deferred]")
+{
+    QuestSnapshot loading;
+    loading.Kind = QuestSnapshot::Type::OwnerLoading;
+    loading.Epoch = 11;
+    REQUIRE(loading.Valid());
+    Buffer bytes(64);
+    Buffer::Writer out(&bytes);
+    loading.Serialize(out);
+    Buffer::Reader in(&bytes);
+    QuestSnapshot received;
+    received.Deserialize(in);
+    REQUIRE(received == loading);
+    LiveQueue queue;
+    REQUIRE(queue.Defer());
+    queue.Stages = {30};
+    queue.StopAfter = true;
+    REQUIRE_FALSE(queue.ExpireDeferral(10));
+    queue.ResetView(true);
+    queue.ResetView(false);
+    REQUIRE(queue.AwaitSnapshot);
+    REQUIRE(queue.OwnerLoading);
+    REQUIRE_FALSE(queue.ExpireDeferral(49));
+    const QuestProgress earlier{GameId(0, 42), 10, true, false, false, {10}};
+    auto stale = queue;
+    REQUIRE(stale.Revalidate(&earlier) == 2);
+    REQUIRE(stale.Stages.empty());
+    REQUIRE_FALSE(stale.StopAfter);
+    REQUIRE_FALSE(stale.AwaitSnapshot);
+    auto valid = queue;
+    const QuestProgress finished{earlier.Id, 30, false, true, false, {10, 20, 30}};
+    REQUIRE(valid.Revalidate(&finished) == 0);
+    REQUIRE(valid.Stages == Stages{30});
+    REQUIRE(valid.StopAfter);
+    REQUIRE_FALSE(valid.OwnerLoading);
+    REQUIRE(queue.ExpireDeferral(1));
+    REQUIRE(queue.Stages.empty());
+    REQUIRE_FALSE(queue.StopAfter);
+    LiveQueue pause;
+    REQUIRE(pause.Defer());
+    pause.Stages = {30};
+    pause.StopAfter = true;
+    pause.ResetView(false);
+    REQUIRE(pause.AwaitSnapshot);
+    REQUIRE(pause.ExpireDeferral(60));
+    REQUIRE(pause.Stages == Stages{30});
+    REQUIRE(pause.StopAfter);
+}
