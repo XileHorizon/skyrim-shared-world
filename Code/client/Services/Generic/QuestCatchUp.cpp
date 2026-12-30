@@ -449,6 +449,9 @@ bool QuestService::WaitForCatchUp(TESQuest* apQuest, HeldStages& aHeld) noexcept
                 aHeld = {};
                 if (first == QuestSync::MissedStart::TooLong)
                     Review(apQuest, diff, "more than eight stages behind; start manually");
+                // The owner finished it while this player was busy. Never start a finished run, but name what was missed.
+                else if (!pOwner->Running || pOwner->Completed || pOwner->Failed)
+                    Review(apQuest, diff, "finished by the world owner before it could start here");
                 return true;
             }
             m_repairId = apQuest->formID;
