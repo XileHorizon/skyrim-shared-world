@@ -39,6 +39,12 @@ inline bool Contains(const QuestProgress& acQuest, uint16_t aStage) noexcept
     return std::find(acQuest.Done.begin(), acQuest.Done.end(), aStage) != acQuest.Done.end();
 }
 
+// A pending fragment is not evidence that it produced a different stage.
+inline bool RepairEcho(bool aReplayed, const QuestProgress* apJobOwner, uint16_t aStage) noexcept
+{
+    return aReplayed || (apJobOwner && Contains(*apJobOwner, aStage));
+}
+
 using Stages = TiltedPhoques::Vector<uint16_t>;
 
 enum class Kind

@@ -183,6 +183,7 @@ bool QuestService::UpdateShared(double aDelta) noexcept
         m_inherited.clear();
         m_lastUnplayed = 0;
         m_repaired.clear();
+        m_failedStages.clear();
     }
 
     auto& transport = m_world.GetTransport();
@@ -380,7 +381,9 @@ bool QuestService::BeginAutomatic(TESQuest* apQuest, const QuestSync::Listing& a
     if (m_repairId || Busy(apQuest) || !acDiff.Automatic())
         return false;
     const auto attempts = m_repaired.find(apQuest->formID);
-    if (attempts != m_repaired.end() && attempts->second.contains(acDiff.Missing.front()))
+    const auto failed = m_failedStages.find(apQuest->formID);
+    if ((attempts != m_repaired.end() && attempts->second.contains(acDiff.Missing.front())) ||
+        (failed != m_failedStages.end() && failed->second.contains(acDiff.Missing.front())))
     {
         Review(apQuest, acDiff, "stage already attempted");
         return false;
@@ -637,14 +640,18 @@ void QuestService::AdvanceRepair() noexcept
         return abortRepair("unknown quest stage");
 
     auto& attempts = m_repaired[id];
-    if (!attempts.insert(stage).second && !m_job.Manual)
+    if (!m_job.Manual && (attempts.contains(stage) || m_failedStages[id].contains(stage)))
         return abortRepair("stage already attempted");
     const uint32_t items = pQuest->GetStageItemCount(stage);
     const bool reached = pQuest->ScriptSetStage(stage);
     spdlog::info("[QuestSync] repair quest={:X} stage={} from={} owner={} epoch={} manual={} items={} reached={}",
                  id, stage, local.Current, pOwner->Current, m_view.Epoch, m_job.Manual, items, reached);
     if (!reached)
+    {
+        m_failedStages[id].insert(stage);
         return abortRepair("game did not accept stage");
+    }
+    attempts.insert(stage);
     if (items)
         m_heldStages[id].Track(stage, items);
     ++m_applied;

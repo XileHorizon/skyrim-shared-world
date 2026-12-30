@@ -77,6 +77,7 @@ void QuestService::OnConnected(const ConnectedEvent&) noexcept
         m_view.NewSave();
         m_inherited.clear();
         m_repaired.clear();
+        m_failedStages.clear();
     }
 }
 
@@ -94,6 +95,7 @@ void QuestService::BeginRun(TESQuest* apQuest) noexcept
     m_stopped.erase(id);
     m_observed.erase(id);
     m_repaired.erase(id);
+    m_failedStages.erase(id);
     m_view.Conflicts.erase(id);
     m_view.RollbackAhead.erase(id);
     m_view.Warned.erase(id);
@@ -358,8 +360,8 @@ BSTEventResult QuestService::OnEvent(const TESQuestStageEvent* apEvent, const Ev
                 {
                     const auto repaired = m_repaired.find(formId);
                     if (!LiveReady(session) || stopped || m_stopped.contains(formId) ||
-                        (repaired != m_repaired.end() && repaired->second.contains(stageId)) ||
-                        (m_repairId == formId && (m_heldStages.contains(formId) || QuestSync::Contains(m_job.Owner, stageId))))
+                        QuestSync::RepairEcho(repaired != m_repaired.end() && repaired->second.contains(stageId),
+                                              m_repairId == formId ? &m_job.Owner : nullptr, stageId))
                         return;
                 }
                 GameId Id;

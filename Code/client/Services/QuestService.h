@@ -112,6 +112,7 @@ private:
     TiltedPhoques::Set<uint32_t> m_stopped{};
     TiltedPhoques::Set<uint32_t> m_inherited{};
     Map<uint32_t, TiltedPhoques::Set<uint16_t>> m_repaired{};
+    Map<uint32_t, TiltedPhoques::Set<uint16_t>> m_failedStages{};
     Vector<QuestSync::Listing> m_list{};
     QuestSync::Confirmation m_confirmation{};
     QuestSync::Repair m_job{};

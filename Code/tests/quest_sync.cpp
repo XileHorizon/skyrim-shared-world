@@ -929,3 +929,17 @@ TEST_CASE("A Pending owner cannot make an Active guest wait for a snapshot", "[w
     owner = WorldPeer{13};
     REQUIRE_FALSE(open()); // a fresh Hello never inherits the old grant
 }
+
+TEST_CASE("Pending fragments do not swallow genuine guest progress", "[quest][echo]")
+{
+    const QuestProgress owner{GameId(0, 42), 20, true, false, false, {10, 20}};
+    LiveQueue held;
+    held.Track(20, 2);
+    REQUIRE(held.BlocksRepair());
+    REQUIRE(RepairEcho(true, nullptr, 20));
+    REQUIRE(RepairEcho(false, &owner, 20));
+    REQUIRE_FALSE(RepairEcho(false, &owner, 30));
+    REQUIRE_FALSE(RepairEcho(false, nullptr, 30));
+    REQUIRE(held.Finish(20));
+    REQUIRE_FALSE(RepairEcho(false, &owner, 30));
+}
