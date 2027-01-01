@@ -200,6 +200,7 @@ void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
             }
             BeginRun(quest);
             spdlog::info("[QuestSync] started quest={:X}, applying {} waiting updates", id, updates.size());
+            quest->SetActive(true); // as for a quest that starts right away
             for (auto& update : updates)
                 if (QuestSync::PendingStart::Replay(update))
                     OnQuestUpdate(update);
