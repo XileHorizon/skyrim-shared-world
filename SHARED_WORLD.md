@@ -59,10 +59,10 @@ is sent back to the owner. Already reached stages are skipped as the owner
 replays them. Newly reached live stages still sync both ways, and safe
 catch-up continues on other quests.
 
-## Checking a shared2 installation
+## Checking an installation
 
 The Windows game executable and **STServerButBetter.dll** must contain
-the same build string: the shared2 version followed by a dash and the
+the same build string: the version (shared2 or later), a dash and the
 commit ID (at least 12 hexadecimal digits). Compare the installed **Build**
 in installer status on both machines, not just the registered **Candidate**.
 Do not use shared1, even if its local copy checksums match. Matching strings

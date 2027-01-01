@@ -156,7 +156,7 @@ inline Terminal FinishRun(const QuestProgress& acOwner, const QuestProgress& acL
     return Terminal::None;
 }
 
-enum class MissedStart { Ignore, Stock, Queue, TooLong };
+enum class MissedStart { Ignore, Stock, Queue, TooLong, StartNow };
 
 inline MissedStart OnFirstLiveStage(const QuestProgress* apOwner, const QuestProgress& acLocal, bool aHistory, bool aVerified)
 {
@@ -164,7 +164,11 @@ inline MissedStart OnFirstLiveStage(const QuestProgress* apOwner, const QuestPro
         return MissedStart::Ignore;
     if (!aVerified)
         return MissedStart::Stock;
-    if (!apOwner || apOwner->Id != acLocal.Id || !apOwner->Running || apOwner->Completed || apOwner->Failed)
+    // Snapshots are up to 30 seconds old. A live stage of a quest the last one doesn't
+    // show as played means it started since then.
+    if (!apOwner || (apOwner->Id == acLocal.Id && !apOwner->Running && !apOwner->Completed && !apOwner->Failed && apOwner->Done.empty()))
+        return MissedStart::StartNow;
+    if (apOwner->Id != acLocal.Id || !apOwner->Running || apOwner->Completed || apOwner->Failed)
         return MissedStart::Ignore;
     return apOwner->Done.size() <= 8 ? MissedStart::Queue : MissedStart::TooLong;
 }
@@ -186,6 +190,7 @@ struct Repair
     std::optional<uint16_t> Last{};
     QuestProgress Before{};
     bool ConfirmedGap{};
+    bool Starting{}; // asked the game to start the quest, not running yet
     size_t Applied{};
     bool Limited{};
 

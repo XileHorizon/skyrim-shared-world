@@ -1108,7 +1108,9 @@ TEST_CASE("Solo acceptance needs live activity before a guest starts and replays
     REQUIRE(diff.Listed());
     REQUIRE_FALSE(diff.Automatic());
     REQUIRE(OnFirstLiveStage(nullptr, guest, false, false) == MissedStart::Stock);
-    REQUIRE(OnFirstLiveStage(nullptr, guest, false, true) == MissedStart::Ignore);
+    // Started since the last snapshot: the live stage is the first we hear of it.
+    REQUIRE(OnFirstLiveStage(nullptr, guest, false, true) == MissedStart::StartNow);
+    REQUIRE(OnFirstLiveStage(nullptr, guest, true, true) == MissedStart::Ignore);
     REQUIRE(OnFirstLiveStage(&owner, guest, true, true) == MissedStart::Ignore);
     guest.Done = {5};
     REQUIRE(OnFirstLiveStage(&owner, guest, false, true) == MissedStart::Ignore);
@@ -1143,4 +1145,48 @@ TEST_CASE("Solo acceptance needs live activity before a guest starts and replays
     REQUIRE(OnFirstLiveStage(&owner, guest, false, true) == MissedStart::Ignore);
     REQUIRE(FinishedElsewhere(owner, Compare(owner, guest, false)));
     REQUIRE_FALSE(FinishedElsewhere(owner, Compare(owner, guest, true)));
+}
+
+TEST_CASE("Updates wait in order for a quest the game has yet to start", "[quest]")
+{
+    using namespace QuestSync;
+    using Action = PendingStart::Action;
+    const auto update = [](auto aStatus, uint16_t aStage, uint32_t aId = 5)
+    {
+        NotifyQuestUpdate result{};
+        result.Id = GameId(0, aId);
+        result.Status = aStatus;
+        result.Stage = aStage;
+        return result;
+    };
+
+    // The order seen in game: the first stage, the start, the game's own stage 0, then the next stage and a stop.
+    PendingStart pending;
+    REQUIRE(pending.Push(update(NotifyQuestUpdate::StageUpdate, 10)));
+    REQUIRE(pending.Push(update(NotifyQuestUpdate::Started, 10)));
+    REQUIRE(pending.Push(update(NotifyQuestUpdate::StageUpdate, 0)));
+    REQUIRE(pending.Push(update(NotifyQuestUpdate::StageUpdate, 20)));
+    REQUIRE(pending.Push(update(NotifyQuestUpdate::Stopped, 20)));
+    REQUIRE_FALSE(pending.Push(update(NotifyQuestUpdate::StageUpdate, 10, 6)));
+    REQUIRE(pending.Advance(false, .03) == Action::Wait);
+    REQUIRE(pending.Advance(false, .03) == Action::Wait);
+    REQUIRE(pending.Advance(true, .03) == Action::Deliver);
+
+    std::vector<std::pair<int, int>> seen;
+    for (auto entry : pending.Updates)
+        if (PendingStart::Replay(entry))
+            seen.emplace_back(static_cast<int>(entry.Status), entry.Stage);
+    const int stage = NotifyQuestUpdate::StageUpdate;
+    REQUIRE(seen == std::vector<std::pair<int, int>>{{stage, 10}, {stage, 10}, {stage, 0}, {stage, 20}, {NotifyQuestUpdate::Stopped, 20}});
+
+    // A plain start carries nothing else, and a quest that can't start here gives up.
+    auto plain = update(NotifyQuestUpdate::Started, 0);
+    REQUIRE_FALSE(PendingStart::Replay(plain));
+    PendingStart never;
+    never.Push(plain);
+    double waited = 0.;
+    while (never.Advance(false, .25) == Action::Wait)
+        waited += .25;
+    REQUIRE(waited > 4.);
+    REQUIRE(waited < 6.);
 }

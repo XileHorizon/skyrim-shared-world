@@ -119,6 +119,8 @@ void QuestService::ResetView(uint32_t aEpoch, bool aPublisher, bool aOwnerLoadin
         spdlog::info("[QuestSync] discarding {} pending restarts on owner load", m_restarts.size());
         m_restarts.clear();
     }
+    if (aOwnerLoading)
+        m_starts.clear();
     for (auto it = m_heldStages.begin(); it != m_heldStages.end(); ++it)
         it.value().ResetView(aOwnerLoading);
     if (m_repairId)
@@ -135,6 +137,8 @@ void QuestService::LeaveSync() noexcept
 {
     ++m_session;
     m_restarts.clear();
+    m_starts.clear();
+    m_remoteStarts.clear();
     ResetView();
     m_readySince = {};
     m_applied = m_unsafe = 0;
@@ -373,7 +377,7 @@ void QuestService::CatchUp() noexcept
     {
         const auto& owner = m_view.Targets[m_view.Cursor++];
         auto* pQuest = Resolve(owner.Id);
-        if (!pQuest || m_heldStages.contains(pQuest->formID) || m_restarts.contains(pQuest->formID))
+        if (!pQuest || m_heldStages.contains(pQuest->formID) || m_restarts.contains(pQuest->formID) || m_starts.contains(pQuest->formID))
             continue;
         const auto local = ReadProgress(pQuest, owner.Id);
         const auto diff = Compare(pQuest, {owner, local});
@@ -596,6 +600,43 @@ void QuestService::AdvanceRepair() noexcept
     if (m_job.Last && !Contains(local, *m_job.Last))
         return abortRepair("stage not marked done by the game");
 
+    const auto startRun = [&]()
+    {
+        if (held != m_heldStages.end())
+            held.value().StartOnLive = false;
+        BeginRun(pQuest);
+        m_job.Start = m_job.Starting = false;
+        m_job.SceneSeconds = 0.;
+        m_job.Before = local;
+        if (!local.Done.empty())
+            Reply(fmt::format("{}: game ran initial stages {}.", QuestName(pQuest), Numbers(local.Done)));
+        // The quest may set its own initial stages while starting. Their
+        // callbacks are queued on the runner just like ScriptSetStage's.
+        for (uint16_t initial : local.Done)
+        {
+            m_repaired[id].insert(initial);
+            const uint32_t items = pQuest->GetStageItemCount(initial);
+            if (items)
+                m_heldStages[id].Track(initial, items);
+        }
+        std::erase_if(m_job.Remaining, [&](uint16_t stage) { return Contains(local, stage); });
+        m_job.Pause = .5;
+        spdlog::info("[QuestSync] catch-up start quest={:X} epoch={}", id, m_view.Epoch);
+    };
+    if (m_job.Starting)
+    {
+        // The game starts a quest a few frames after it is asked to.
+        if (pQuest->IsEnabled() && !Finished(pQuest))
+            return startRun();
+        m_job.SceneSeconds += m_frameSeconds;
+        if (m_job.SceneSeconds < 5.)
+            return;
+        if (held != m_heldStages.end())
+            held.value().StartOnLive = false;
+        m_failedStarts.insert(id);
+        return abortRepair("game did not start quest");
+    }
+
     Stages extra;
     const bool compatible = m_job.Reconcile(local, extra);
     if (!extra.empty())
@@ -659,38 +700,15 @@ void QuestService::AdvanceRepair() noexcept
     {
         if (!m_job.Manual)
         {
-            // Consume the request before calling the engine. Failure cannot retry every frame.
             if (held == m_heldStages.end() || !held->second.StartOnLive)
                 return end();
-            held.value().StartOnLive = false;
             if (OnFirstLiveStage(pOwner, local, !diff.NeverStarted, true) != MissedStart::Queue)
                 return abortRepair("owner progress changed before start");
         }
         bool success = false;
         pQuest->EnsureQuestStarted(success, false);
-        if (!pQuest->IsEnabled() || Finished(pQuest))
-        {
-            if (!m_job.Manual)
-                m_failedStarts.insert(id);
-            return abortRepair("game did not start quest");
-        }
-        BeginRun(pQuest);
-        m_job.Start = false;
-        m_job.Before = ReadProgress(pQuest, pOwner->Id);
-        if (!m_job.Before.Done.empty())
-            Reply(fmt::format("{}: game ran initial stages {}.", QuestName(pQuest), Numbers(m_job.Before.Done)));
-        // The quest may set its own initial stages while starting. Their
-        // callbacks are queued on the runner just like ScriptSetStage's.
-        for (uint16_t initial : m_job.Before.Done)
-        {
-            m_repaired[id].insert(initial);
-            const uint32_t items = pQuest->GetStageItemCount(initial);
-            if (items)
-                m_heldStages[id].Track(initial, items);
-        }
-        std::erase_if(m_job.Remaining, [&](uint16_t stage) { return Contains(m_job.Before, stage); });
-        m_job.Pause = .5;
-        spdlog::info("[QuestSync] catch-up start quest={:X} epoch={}", id, m_view.Epoch);
+        m_job.Starting = true; // ask once, then wait for it above
+        m_job.SceneSeconds = 0.;
         return;
     }
 

@@ -73,6 +73,8 @@ void QuestService::OnConnected(const ConnectedEvent&) noexcept
     {
         m_heldStages.clear();
         m_restarts.clear();
+        m_starts.clear();
+        m_remoteStarts.clear();
         m_observed.clear();
         m_stopped.clear();
         m_failedStarts.clear();
@@ -111,6 +113,20 @@ void QuestService::BeginRun(TESQuest* apQuest) noexcept
         m_inherited.insert(id);
         spdlog::info("[QuestSync] explicit repeat start quest={:X} inherited Completed", id);
     }
+}
+
+// True once the quest runs. Otherwise the update waits in m_starts until it does.
+bool QuestService::StartRemote(TESQuest* apQuest, const NotifyQuestUpdate& acUpdate) noexcept
+{
+    ScopedQuestOverride guard;
+    bool success = false;
+    apQuest->EnsureQuestStarted(success, false);
+    if (!apQuest->IsStopped())
+        return true;
+    m_remoteStarts.insert(apQuest->formID);
+    m_starts[apQuest->formID].Push(acUpdate);
+    spdlog::info("[QuestSync] starting quest={:X} stage={}", apQuest->formID, acUpdate.Stage);
+    return false;
 }
 
 void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
@@ -155,6 +171,38 @@ void QuestService::OnUpdate(const UpdateEvent& acEvent) noexcept
             }
             for (const auto& update : updates)
                 OnQuestUpdate(update);
+        }
+    }
+    if (m_shared && !m_starts.empty() && m_frameSeconds > 0.)
+    {
+        using Action = QuestSync::PendingStart::Action;
+        Vector<uint32_t> ids;
+        for (const auto& [id, _] : m_starts)
+            ids.push_back(id);
+        for (uint32_t id : ids)
+        {
+            auto it = m_starts.find(id);
+            if (it == m_starts.end() || m_loaded)
+                continue;
+            auto* quest = Cast<TESQuest>(TESForm::GetById(id));
+            const auto action = quest ? it.value().Advance(!quest->IsStopped(), m_frameSeconds) : Action::Discard;
+            if (action == Action::Wait)
+                continue;
+            auto updates = std::move(it.value().Updates);
+            m_starts.erase(it);
+            if (action == Action::Discard)
+            {
+                m_remoteStarts.erase(id);
+                spdlog::warn("[QuestSync] quest={:X} did not start here", id);
+                if (quest)
+                    Reply(fmt::format("{}: could not start here. Check !quests.", QuestName(quest)));
+                continue;
+            }
+            BeginRun(quest);
+            spdlog::info("[QuestSync] started quest={:X}, applying {} waiting updates", id, updates.size());
+            for (auto& update : updates)
+                if (QuestSync::PendingStart::Replay(update))
+                    OnQuestUpdate(update);
         }
     }
     if (m_heldStages.empty())
@@ -319,8 +367,10 @@ BSTEventResult QuestService::OnEvent(const TESQuestStartStopEvent* apEvent, cons
                         const bool once = (pCurrent->flags & TESQuest::RunOnce) != 0;
                         if ((m_stopped.contains(formId) && once) || (pCurrent->flags & TESQuest::Failed))
                             return;
-                        BeginRun(pCurrent);
-                        if (!QuestSync::SendStart(!stopped, !pCurrent->IsStopped(), Finished(pCurrent)))
+                        const bool remote = m_remoteStarts.erase(formId) != 0;
+                        if (!remote)
+                            BeginRun(pCurrent);
+                        if (remote || !QuestSync::SendStart(!stopped, !pCurrent->IsStopped(), Finished(pCurrent)))
                             return;
                     }
                 }
@@ -741,6 +791,13 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
             }
             return;
         }
+        auto starting = m_starts.find(formId);
+        if (starting != m_starts.end())
+        {
+            if (!starting.value().Push(aUpdate))
+                spdlog::warn("[QuestSync] oversized start queue quest={:X}", formId);
+            return;
+        }
         const bool start = aUpdate.Status == NotifyQuestUpdate::Started;
         auto queued = m_heldStages.find(formId);
         if (queued != m_heldStages.end() &&
@@ -795,7 +852,13 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
                 HoldStage(pQuest, aUpdate.Stage);
                 return;
             }
-            stockStage = first == First::Stock;
+            stockStage = first == First::Stock || first == First::StartNow;
+            if (stockStage)
+            {
+                if (!StartRemote(pQuest, aUpdate))
+                    return;
+                BeginRun(pQuest);
+            }
         }
         if (!stockStage && aUpdate.Status != NotifyQuestUpdate::Stopped &&
             !QuestSync::AllowLive(start, pQuest->IsStopped(), Finished(pQuest), history, (pQuest->flags & TESQuest::RunOnce) != 0))
@@ -886,10 +949,8 @@ void QuestService::OnQuestUpdate(const NotifyQuestUpdate& aUpdate) noexcept
         if (m_shared)
         {
             // ScriptSetStage(0) is a no-op when currentStage is already zero.
-            bool success = false;
-            pQuest->EnsureQuestStarted(success, false);
-            if (pQuest->IsStopped())
-                break;
+            if (!StartRemote(pQuest, aUpdate))
+                return;
             BeginRun(pQuest);
         }
         if (!m_shared)

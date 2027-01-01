@@ -76,6 +76,7 @@ private:
     QuestProgress ReadProgress(TESQuest* apQuest, GameId aId) noexcept;
     QuestSync::Difference Compare(TESQuest* apQuest, const QuestSync::Listing& acEntry) noexcept;
     bool Finished(TESQuest* apQuest) noexcept;
+    bool StartRemote(TESQuest* apQuest, const NotifyQuestUpdate& acUpdate) noexcept;
     void BeginRun(TESQuest* apQuest) noexcept;
     void AdvanceRepair() noexcept;
     static std::string QuestName(TESQuest* apQuest);
@@ -105,6 +106,8 @@ private:
     // Keyed by quest form ID
     Map<uint32_t, HeldStages> m_heldStages{};
     Map<uint32_t, QuestSync::PendingRestart> m_restarts{};
+    Map<uint32_t, QuestSync::PendingStart> m_starts{};
+    TiltedPhoques::Set<uint32_t> m_remoteStarts{}; // the start event is the other player's, don't send it back
 
     std::atomic_bool m_shared{};
     std::atomic_bool m_loaded{};
